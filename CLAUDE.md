@@ -96,3 +96,46 @@ npm package (`claude-gym`) with postinstall script (`scripts/install.js`) that d
 - The office biome sets `ClaudeOffsetX = 20` to shift the character right so dual monitors are visible
 - Exercise mode is completely isolated — no watcher events can interrupt it, only Esc → Enter stops it
 - `config.json` holds display settings (scale, fullscreen, debug)
+
+---
+
+## Jumpstart
+
+**Updated:** 2026-03-02
+
+### What This Project Does
+
+Claude Gym watches Claude Code's JSONL conversation logs and interrupts the developer at natural pause points (plan mode, permission prompts) to prompt desk exercises. A pixel-art developer character lives in a home office biome and animates through exercise sequences. Distributed as an npm package that downloads pre-built Go binaries.
+
+### System Mental Model
+
+Three subsystems talk in one direction: the **watcher** detects pause events from JSONL logs → the **menu state machine** decides whether to trigger an exercise → the **renderer** draws the character and UI. The Raylib game loop ties them together. Sprite assets are generated separately via Python scripts in `cmd/devsprite/`.
+
+### Module Map
+
+| Folder | What it owns | CLAUDE.md |
+|--------|-------------|-----------|
+| `*.go` (root) | Main game loop, all runtime subsystems | Root |
+| `assets/developer/` | Spritesheet PNG used at runtime | No |
+| `cmd/devsprite/` | Python pipeline that generates the spritesheet | Yes |
+| `cmd/readme_art/` | Python script generating README hero art | No |
+| `scripts/` | npm postinstall — downloads release binary | No |
+| `bin/` | Pre-built binaries bundled in npm package | No |
+| `tools/design-viewer/` | Standalone HTML design doc viewer tool | Yes |
+
+### Directory Structure
+
+```
+claude-gym/
+├── *.go               # All runtime Go code (single package main)
+├── exercises.json     # Exercise definitions loaded at startup
+├── config.json        # Display settings (scale, fullscreen, debug)
+├── assets/            # Pixel-art spritesheet (generated, not edited by hand)
+├── cmd/
+│   ├── devsprite/     # Sprite generation pipeline (Python)
+│   └── readme_art/    # README hero image generation (Python)
+├── scripts/           # npm postinstall script
+├── bin/               # Bundled binaries for npm distribution
+└── tools/
+    └── design-viewer/ # Standalone architecture doc viewer
+```

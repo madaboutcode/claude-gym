@@ -41,3 +41,7 @@ tmp/
 
 # Generated sprite previews (regenerate via cmd/devsprite/)
 assets/developer/*_preview.png
+bin/cgym-bin
+
+# Sprint working files (local only)
+tasks/
