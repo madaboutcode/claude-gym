@@ -43,10 +43,6 @@ type MenuState struct {
 	LastDismissTime float32 // elapsedTime when last dismissed
 	CooldownSeconds float32 // how long to wait before re-prompting
 
-	// Streak detection
-	ConsecutiveToolCalls int // tool_use count since last user prompt
-	StreakThreshold      int // how many consecutive tool calls before triggering (default: 3)
-
 	// Exercise auto-advance
 	ExerciseTimer    float32 // counts up during ModeExercising, resets on each new exercise
 	ExerciseDuration float32 // seconds before auto-advancing (default: 60)
@@ -74,7 +70,6 @@ func NewMenuState(exercises []ExerciseConfig) *MenuState {
 		Mode:             ModeIdle,
 		Exercises:        exercises,
 		CooldownSeconds:  60, // 1 minute
-		StreakThreshold:   3,
 		ExerciseDuration: 45.0,
 		IsFirstExercise:  true,
 	}
@@ -206,35 +201,8 @@ func (m *MenuState) HandleEvent(event Event, anim *AnimationSystem) {
 		}
 	}
 
-	// Reset streak on user activity
-	switch event.Type {
-	case EventQuest, EventAskUser:
-		m.ConsecutiveToolCalls = 0
-	}
-
-	// Count consecutive tool calls (tool_use events from assistant)
-	switch event.Type {
-	case EventReading, EventBash, EventWriting, EventTodoUpdate:
-		m.ConsecutiveToolCalls++
-	}
-
-	// Determine if this event should trigger a prompt
-	shouldTrigger := false
-	switch event.Type {
-	case EventPlanStart:
-		shouldTrigger = true
-	case EventPermissionEscalation:
-		shouldTrigger = true
-	case EventSpawnAgent:
-		shouldTrigger = true
-	case EventPlanApproved:
-		shouldTrigger = true
-	case EventReading, EventBash, EventWriting, EventTodoUpdate:
-		if m.ConsecutiveToolCalls >= m.StreakThreshold {
-			shouldTrigger = true
-			m.ConsecutiveToolCalls = 0 // reset so it can re-trigger after another streak
-		}
-	}
+	// Only EventAllSessionsBusy triggers exercise prompts
+	shouldTrigger := event.Type == EventAllSessionsBusy
 
 	if !shouldTrigger {
 		return

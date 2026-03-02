@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -82,17 +83,21 @@ func main() {
 
 	watcher := NewWatcher()
 	var err error
+	var events chan Event
 
 	args := os.Args[1:]
 
 	if len(args) == 0 {
-		cwd, _ := os.Getwd()
-		err = watcher.FindProjectConversation(cwd)
+		homeDir, _ := os.UserHomeDir()
+		baseDir := filepath.Join(homeDir, ".claude", "projects")
+		sm := NewSessionManager(baseDir)
+		err = sm.Start()
 		if err != nil {
-			slog.Error("failed to find project conversation", "error", err)
+			slog.Error("failed to start session manager", "error", err)
 			os.Exit(1)
 		}
-		err = watcher.StartLive()
+		events = sm.Events
+		slog.Info("watching all sessions", "dir", baseDir)
 	} else {
 		switch args[0] {
 		case "-h", "--help", "help":
@@ -110,6 +115,12 @@ func main() {
 				os.Exit(1)
 			}
 			err = watcher.StartLive()
+			if err != nil {
+				slog.Error("startup failed", "error", err)
+				os.Exit(1)
+			}
+			events = watcher.Events
+			slog.Info("watching", "file", watcher.FilePath)
 
 		case "replay":
 			if len(args) < 2 {
@@ -132,6 +143,12 @@ func main() {
 			}
 
 			err = watcher.StartReplay(filePath)
+			if err != nil {
+				slog.Error("startup failed", "error", err)
+				os.Exit(1)
+			}
+			events = watcher.Events
+			slog.Info("watching", "file", watcher.FilePath)
 
 		case "studio":
 			runStudio()
@@ -144,15 +161,14 @@ func main() {
 				os.Exit(1)
 			}
 			err = watcher.StartLive()
+			if err != nil {
+				slog.Error("startup failed", "error", err)
+				os.Exit(1)
+			}
+			events = watcher.Events
+			slog.Info("watching", "file", watcher.FilePath)
 		}
 	}
-
-	if err != nil {
-		slog.Error("startup failed", "error", err)
-		os.Exit(1)
-	}
-
-	slog.Info("watching", "file", watcher.FilePath)
 
 	rl.SetConfigFlags(rl.FlagWindowResizable)
 	rl.InitWindow(screenWidth*windowScale, screenHeight*windowScale, windowTitle)
@@ -190,9 +206,9 @@ func main() {
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 
-		// Process events from watcher
+		// Process events from watcher or session manager
 		select {
-		case event := <-watcher.Events:
+		case event := <-events:
 			appState.HandleEvent(event)
 			menuState.HandleEvent(event, animations)
 		default:
