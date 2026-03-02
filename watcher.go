@@ -41,6 +41,7 @@ const (
 	EventPlanApproved      // ExitPlanMode - Plan approved, implementation starting
 	EventPermissionEscalation // User switched to acceptEdits or bypassPermissions
 	EventTurnComplete      // Claude finished tool streak and is presenting results (user's turn)
+	EventAllSessionsBusy   // All active sessions have Claude working (user is free)
 )
 
 // TokenUsage tracks context window usage for mana bar
