@@ -457,8 +457,9 @@ func (s *SessionParseState) parseSystemMessage(msg ClaudeMessage) []Event {
 		}
 		return []Event{evt}
 
-	case "stop_hook_summary":
+	case "stop_hook_summary", "turn_duration":
 		// Claude's turn ended — this is the definitive "done" signal
+		// Newer Claude Code versions emit "turn_duration" instead of "stop_hook_summary"
 		return []Event{{Type: EventTurnComplete, Details: "Claude Code is done!"}}
 
 	case "local_command":
@@ -730,7 +731,7 @@ func (s *SessionParseState) parseToolUse(item ContentItem) *Event {
 		return &Event{Type: EventWriting, Details: "Writing code", ToolName: item.Name}
 
 	// Task/Agent spawning
-	case toolName == "task":
+	case toolName == "task" || toolName == "agent":
 		evt := &Event{Type: EventSpawnAgent, Details: "Spawning agent", ToolName: item.Name, ToolUseID: item.ID}
 		agentType := "Agent"
 		// Try to extract agent type from input

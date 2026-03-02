@@ -323,6 +323,38 @@ func TestParseLine_SystemTurnComplete(t *testing.T) {
 	}
 }
 
+func TestParseLine_SystemTurnDuration(t *testing.T) {
+	// Newer Claude Code versions emit "turn_duration" instead of "stop_hook_summary"
+	w := NewWatcher()
+	line := makeSystemMessage("turn_duration")
+	evt := mustParseOneLine(t, w, line)
+
+	if evt.Type != EventTurnComplete {
+		t.Errorf("expected EventTurnComplete for turn_duration, got %v", evt.Type)
+	}
+}
+
+func TestParseLine_ToolUse_Agent(t *testing.T) {
+	// Newer Claude Code uses "Agent" tool name instead of "Task"
+	w := NewWatcher()
+	line := makeAssistantToolUse("Agent", "tu_agent_new", map[string]any{
+		"description":   "Explore codebase",
+		"subagent_type": "Explore",
+		"prompt":        "Find all API endpoints",
+	})
+	evt := mustParseOneLine(t, w, line)
+
+	if evt.Type != EventSpawnAgent {
+		t.Errorf("expected EventSpawnAgent for Agent tool, got %v", evt.Type)
+	}
+	if !strings.Contains(evt.Details, "Explore") {
+		t.Errorf("expected Details to contain subagent_type 'Explore', got %q", evt.Details)
+	}
+	if _, ok := w.ActiveTaskAgents["tu_agent_new"]; !ok {
+		t.Error("expected Agent tool to be tracked in ActiveTaskAgents")
+	}
+}
+
 func TestParseLine_SystemInit_Default(t *testing.T) {
 	w := NewWatcher()
 	// Unknown system subtypes fall through to the default EventSystemInit
