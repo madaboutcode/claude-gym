@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,7 +60,7 @@ func LoadExerciseLog() *ExerciseLog {
 	}
 
 	if err := json.Unmarshal(data, log); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: corrupt exercise log, starting fresh\n")
+		slog.Warn("corrupt exercise log, starting fresh")
 		log.Entries = nil
 	}
 	log.filePath = path

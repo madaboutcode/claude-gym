@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -63,9 +64,9 @@ func NewRenderer(config *Config) *Renderer {
 	if _, err := os.Stat(spritePath); err == nil {
 		r.spriteSheet = rl.LoadTexture(spritePath)
 		r.hasSprites = true
-		fmt.Println("Loaded sprite sheet from:", spritePath)
+		slog.Debug("loaded sprite sheet", "path", spritePath)
 	} else {
-		fmt.Println("No sprite sheet found, using placeholder graphics")
+		slog.Debug("no sprite sheet found, using placeholder graphics")
 	}
 
 	return r

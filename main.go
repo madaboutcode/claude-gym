@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -75,6 +76,10 @@ Options:
 }
 
 func main() {
+	// Load config early so we can init the logger with the correct debug flag
+	config := LoadConfig("config.json")
+	InitLogger(config.Debug)
+
 	watcher := NewWatcher()
 	var err error
 
@@ -84,7 +89,7 @@ func main() {
 		cwd, _ := os.Getwd()
 		err = watcher.FindProjectConversation(cwd)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			slog.Error("failed to find project conversation", "error", err)
 			os.Exit(1)
 		}
 		err = watcher.StartLive()
@@ -101,7 +106,7 @@ func main() {
 			}
 			err = watcher.FindProjectConversation(dir)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				slog.Error("failed to find project conversation", "error", err)
 				os.Exit(1)
 			}
 			err = watcher.StartLive()
@@ -135,7 +140,7 @@ func main() {
 		default:
 			err = watcher.FindProjectConversation(args[0])
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				slog.Error("failed to find project conversation", "error", err)
 				os.Exit(1)
 			}
 			err = watcher.StartLive()
@@ -143,11 +148,11 @@ func main() {
 	}
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		slog.Error("startup failed", "error", err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("Watching: %s\n", watcher.FilePath)
+	slog.Info("watching", "file", watcher.FilePath)
 
 	rl.SetConfigFlags(rl.FlagWindowResizable)
 	rl.InitWindow(screenWidth*windowScale, screenHeight*windowScale, windowTitle)
@@ -159,7 +164,6 @@ func main() {
 	target := rl.LoadRenderTexture(screenWidth, screenHeight)
 	defer rl.UnloadRenderTexture(target)
 
-	config := LoadConfig("config.json")
 	renderer := NewRenderer(config)
 	animations := NewAnimationSystem()
 	appState := NewAppState()
@@ -171,7 +175,7 @@ func main() {
 		// Try current directory
 		exercises, exErr = LoadExercises("exercises.json")
 		if exErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %v (using defaults)\n", exErr)
+			slog.Warn("failed to load exercises, using defaults", "error", exErr)
 			exercises = []ExerciseConfig{
 				{Name: "Chair Dips", AnimRow: 3, Reps: "10 reps"},
 				{Name: "Arm Circles", AnimRow: 4, Reps: "20 forward + 20 backward"},

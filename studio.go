@@ -4,14 +4,14 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 // Studio mode - clean asset development environment
 func runStudio() {
-	fmt.Println("Claude Gym Studio")
-	fmt.Println("Asset development environment with hot reload")
+	slog.Info("Claude Gym Studio - asset development environment with hot reload")
 
 	rl.SetConfigFlags(rl.FlagWindowResizable)
 	rl.InitWindow(screenWidth*windowScale, screenHeight*windowScale, "Claude Gym Studio")

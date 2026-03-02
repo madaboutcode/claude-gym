@@ -1,9 +1,8 @@
 package main
 
 import (
-	"fmt"
+	"log/slog"
 	"math/rand/v2"
-	"os"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
@@ -405,7 +404,7 @@ func (m *MenuState) completeCurrentExercise() {
 	if m.ExerciseLog != nil {
 		m.ExerciseLog.AddEntries([]CompletedExercise{completed})
 		if err := m.ExerciseLog.Save(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save exercise log: %v\n", err)
+			slog.Warn("failed to save exercise log", "error", err)
 		}
 	}
 }
@@ -491,7 +490,7 @@ func (m *MenuState) handleExerciseLogInput(anim *AnimationSystem) bool {
 		} else {
 			if m.ExerciseLog != nil {
 				if err := m.ExerciseLog.Clear(); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to clear exercise log: %v\n", err)
+					slog.Warn("failed to clear exercise log", "error", err)
 				}
 			}
 			m.ClearConfirmed = false

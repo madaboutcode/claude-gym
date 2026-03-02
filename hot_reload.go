@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,20 +47,20 @@ func (hr *HotReloader) Start() error {
 		}
 		if info.IsDir() {
 			if watchErr := hr.watcher.Add(path); watchErr != nil {
-				fmt.Printf("Warning: couldn't watch %s: %v\n", path, watchErr)
+				slog.Warn("couldn't watch directory", "path", path, "error", watchErr)
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		fmt.Printf("Warning: couldn't walk assets directory: %v\n", err)
+		slog.Warn("couldn't walk assets directory", "error", err)
 	}
 
 	// Start the watcher goroutine
 	go hr.watchLoop()
 
-	fmt.Println("Hot reload enabled - watching assets/")
-	fmt.Println("  Press R to force reload all textures")
+	slog.Info("hot reload enabled, watching assets/")
+	slog.Debug("press R to force reload all textures")
 
 	return nil
 }
@@ -95,7 +96,7 @@ func (hr *HotReloader) watchLoop() {
 
 			if ext == ".png" {
 				// PNG file changed - queue for reload
-				fmt.Printf("Asset changed: %s\n", event.Name)
+				slog.Debug("asset changed", "path", event.Name)
 				hr.reloadQueue <- event.Name
 			}
 
@@ -103,7 +104,7 @@ func (hr *HotReloader) watchLoop() {
 			if !ok {
 				return
 			}
-			fmt.Printf("Watcher error: %v\n", err)
+			slog.Warn("watcher error", "error", err)
 		}
 	}
 }
@@ -137,15 +138,15 @@ func (hr *HotReloader) reloadTexture(path string) {
 		}
 		hr.renderer.spriteSheet = rl.LoadTexture(path)
 		hr.renderer.hasSprites = true
-		fmt.Printf("Reloaded: spritesheet\n")
+		slog.Debug("reloaded spritesheet")
 	} else {
-		fmt.Printf("Unknown asset type, skipping: %s\n", path)
+		slog.Debug("unknown asset type, skipping", "path", path)
 	}
 }
 
 // ForceReloadAll reloads all textures
 func (hr *HotReloader) ForceReloadAll() {
-	fmt.Println("Force reloading all textures...")
+	slog.Info("force reloading all textures")
 
 	// Queue sprite sheet
 	hr.reloadQueue <- getAssetPath("developer/exercise_spritesheet.png")

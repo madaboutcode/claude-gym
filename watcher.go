@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -355,7 +356,7 @@ func (w *Watcher) checkForNewerFile() bool {
 		}
 
 		// Log the switch
-		fmt.Printf("Switched from %s to %s\n", oldFile, newFile)
+		slog.Info("switched conversation file", "from", oldFile, "to", newFile)
 		return true
 	}
 
