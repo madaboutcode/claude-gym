@@ -67,7 +67,7 @@ func printUsage() {
 	fmt.Println(`Claude Gym - Exercise Reminder for Claude Code Users
 
 Usage:
-  cgym                    Watch the current directory's latest conversation
+  cgym                    Watch all Claude Code sessions across all projects
   cgym watch [dir]        Watch a specific directory's conversation
   cgym replay <file>      Replay an existing conversation JSONL file
 
@@ -81,7 +81,6 @@ func main() {
 	config := LoadConfig("config.json")
 	InitLogger(config.Debug)
 
-	watcher := NewWatcher()
 	var err error
 	var events chan Event
 
@@ -90,6 +89,12 @@ func main() {
 	if len(args) == 0 {
 		homeDir, _ := os.UserHomeDir()
 		baseDir := filepath.Join(homeDir, ".claude", "projects")
+		// Create the projects directory if it doesn't exist yet (new user who
+		// hasn't run Claude Code before).
+		if err := os.MkdirAll(baseDir, 0o755); err != nil {
+			slog.Error("failed to create projects directory", "error", err)
+			os.Exit(1)
+		}
 		sm := NewSessionManager(baseDir)
 		err = sm.Start()
 		if err != nil {
@@ -99,6 +104,7 @@ func main() {
 		events = sm.Events
 		slog.Info("watching all sessions", "dir", baseDir)
 	} else {
+		watcher := NewWatcher()
 		switch args[0] {
 		case "-h", "--help", "help":
 			printUsage()
