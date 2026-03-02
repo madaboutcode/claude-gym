@@ -91,6 +91,21 @@ go build -tags debug -o cgym . && ./cgym studio
 
 npm package (`claude-gym`) with postinstall script (`scripts/install.js`) that downloads pre-built binaries from GitHub releases.
 
+## Unit Testing
+
+**Before writing any tests, agents MUST read the `/writing-unit-tests` skill** (`~/.claude/skills/writing-unit-tests/skill.md`). Non-negotiable.
+
+Key principles enforced in this repo:
+- **Test uncertainty, not certainty.** If you're confident code works, don't test it.
+- **No stats padding.** Existing tests passing does NOT prove new features work. Every feature needs a test that exercises the new code path and would fail if the implementation were removed.
+- **Mock at boundaries only.** Use real temp files, real structs. Don't mock your own code.
+- **Delete bad tests.** A small suite of valuable tests beats a large suite of worthless ones.
+
+```bash
+go test ./... -v          # Run all tests
+go test ./... -run TestX  # Run specific test
+```
+
 ## Important Notes
 
 - The office biome sets `ClaudeOffsetX = 20` to shift the character right so dual monitors are visible
