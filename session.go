@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -64,9 +65,9 @@ func (d *DeltaReader) ReadNew() ([]string, error) {
 		return nil, err
 	}
 
-	// Read new bytes.
+	// Read new bytes. Use io.ReadFull to avoid short reads on large files.
 	newBytes := make([]byte, fileSize-d.lastPos)
-	n, err := f.Read(newBytes)
+	n, err := io.ReadFull(f, newBytes)
 	if err != nil {
 		return nil, err
 	}

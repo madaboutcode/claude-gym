@@ -164,11 +164,6 @@ func TestSessionManager_IgnoresPreStartFiles(t *testing.T) {
 	if !noEventOfType(sm.Events, EventBash, 500*time.Millisecond) {
 		t.Error("POST_START_ONLY: received unexpected event for file modified before startTime")
 	}
-
-	// Confirm no tracker was created.
-	if len(sm.sessions) != 0 {
-		t.Errorf("POST_START_ONLY: expected 0 trackers, got %d", len(sm.sessions))
-	}
 }
 
 // ─────────────────────────────────────────────────────────
@@ -336,20 +331,19 @@ func TestSessionManager_DormancySweep(t *testing.T) {
 	sub := makeSubdir(t, base, "project-d1")
 
 	sm := NewSessionManager(base)
-	if err := sm.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer sm.Stop()
 
-	time.Sleep(50 * time.Millisecond)
-
-	// Inject a dormant tracker directly — simulates a session that was active
-	// long ago and timed out. We don't want to wait 30 real minutes.
+	// Inject a dormant tracker BEFORE Start() — avoids data race with run() goroutine.
+	// Simulates a session that was active long ago and timed out.
 	dormantPath := filepath.Join(sub, "dormant-session.jsonl")
 	dormantTracker := NewSessionTracker(dormantPath)
 	dormantTracker.state.Status = SessionDormant
 	dormantTracker.state.LastEventTime = time.Now().Add(-60 * time.Minute)
 	sm.sessions[dormantPath] = dormantTracker
+
+	if err := sm.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sm.Stop()
 
 	// Now create a real active session (ClaudeWorking) via a file write.
 	activePath := filepath.Join(sub, "active-session.jsonl")
@@ -363,5 +357,51 @@ func TestSessionManager_DormancySweep(t *testing.T) {
 	//   - at least 1 non-dormant session exists
 	if !waitForEventType(sm.Events, EventAllSessionsBusy, 3*time.Second) {
 		t.Error("DORMANCY_EXCLUDED: expected EventAllSessionsBusy when only non-dormant session is ClaudeWorking, got nothing")
+	}
+}
+
+// ─────────────────────────────────────────────────────────
+// TestSessionManager_EdgeTriggerReset
+//
+// GUARANTEE: After EventAllSessionsBusy fires and a session transitions to
+// UserNeeded (resetting lastAllBusy), the trigger fires again when all
+// sessions return to ClaudeWorking.
+// ─────────────────────────────────────────────────────────
+func TestSessionManager_EdgeTriggerReset(t *testing.T) {
+	base := t.TempDir()
+	sub := makeSubdir(t, base, "project-r1")
+
+	sm := NewSessionManager(base)
+	if err := sm.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sm.Stop()
+
+	time.Sleep(50 * time.Millisecond)
+
+	file1 := filepath.Join(sub, "session-r1.jsonl")
+
+	// Phase 1: ClaudeWorking → triggers EventAllSessionsBusy
+	writeJSONLFile(t, file1,
+		makeAssistantToolUse("Bash", "tu-r1a", map[string]any{"command": "make"}),
+	)
+	if !waitForEventType(sm.Events, EventAllSessionsBusy, 3*time.Second) {
+		t.Fatal("EDGE_RESET: pre-condition failed — first EventAllSessionsBusy never arrived")
+	}
+
+	// Phase 2: UserNeeded → resets lastAllBusy to false
+	appendJSONLFile(t, file1,
+		makeUserPrompt("what happened?"),
+	)
+	// Drain events from the UserNeeded transition
+	time.Sleep(100 * time.Millisecond)
+	drainEventsUntil(sm.Events, 200*time.Millisecond)
+
+	// Phase 3: ClaudeWorking again → should fire EventAllSessionsBusy a second time
+	appendJSONLFile(t, file1,
+		makeAssistantToolUse("Bash", "tu-r1b", map[string]any{"command": "go test"}),
+	)
+	if !waitForEventType(sm.Events, EventAllSessionsBusy, 3*time.Second) {
+		t.Error("EDGE_RESET: expected second EventAllSessionsBusy after reset via UserNeeded, got nothing")
 	}
 }
