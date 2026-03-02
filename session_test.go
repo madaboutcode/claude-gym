@@ -372,6 +372,105 @@ func TestSessionState_CheckDormancy_NotDormantYet(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────
+// SessionTracker tests
+// ─────────────────────────────────────────────────────────
+
+// TestSessionTracker_ProcessChanges — write assistant tool_use lines (Bash, Read)
+// and a user prompt to a temp file. ProcessChanges() must return the correct
+// number and types of events.
+// Proves: PROCESS_CHANGES guarantee.
+func TestSessionTracker_ProcessChanges(t *testing.T) {
+	bashLine := makeAssistantToolUse("Bash", "tu-1", map[string]any{"command": "ls"})
+	readLine := makeAssistantToolUse("Read", "tu-2", map[string]any{"file_path": "/tmp/x"})
+	questLine := makeUserPrompt("What is going on?")
+
+	path := createTempJSONL(t, bashLine, readLine, questLine)
+	tracker := NewSessionTracker(path)
+
+	events, err := tracker.ProcessChanges()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// PROCESS_CHANGES assertion: 3 lines → 3 events (one per tool/prompt)
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events, got %d: %v", len(events), events)
+	}
+	if events[0].Type != EventBash {
+		t.Errorf("event[0]: expected EventBash, got %v", events[0].Type)
+	}
+	if events[1].Type != EventReading {
+		t.Errorf("event[1]: expected EventReading, got %v", events[1].Type)
+	}
+	if events[2].Type != EventQuest {
+		t.Errorf("event[2]: expected EventQuest, got %v", events[2].Type)
+	}
+}
+
+// TestSessionTracker_StateUpdates — verify that the session state machine is
+// updated after each ProcessChanges() call.
+// Proves: STATE_SYNC guarantee.
+func TestSessionTracker_StateUpdates(t *testing.T) {
+	bashLine := makeAssistantToolUse("Bash", "tu-1", map[string]any{"command": "ls"})
+	path := createTempJSONL(t, bashLine)
+
+	tracker := NewSessionTracker(path)
+
+	// First ProcessChanges: Bash tool_use → ClaudeWorking.
+	if _, err := tracker.ProcessChanges(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// STATE_SYNC assertion 1
+	if tracker.State() != SessionClaudeWorking {
+		t.Errorf("after Bash tool_use: expected SessionClaudeWorking, got %v", sessionStatusName(tracker.State()))
+	}
+
+	// Append a user prompt → should transition to UserNeeded.
+	appendToFile(t, path, makeUserPrompt("Are you done?"))
+
+	if _, err := tracker.ProcessChanges(); err != nil {
+		t.Fatalf("unexpected error on second call: %v", err)
+	}
+	// STATE_SYNC assertion 2
+	if tracker.State() != SessionUserNeeded {
+		t.Errorf("after user prompt: expected SessionUserNeeded, got %v", sessionStatusName(tracker.State()))
+	}
+}
+
+// TestSessionTracker_EmptyFile — ProcessChanges() on an empty file returns
+// nil events and nil error.
+func TestSessionTracker_EmptyFile(t *testing.T) {
+	path := createTempJSONL(t) // no lines
+	tracker := NewSessionTracker(path)
+
+	events, err := tracker.ProcessChanges()
+	if err != nil {
+		t.Fatalf("unexpected error on empty file: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected 0 events on empty file, got %d", len(events))
+	}
+}
+
+// TestSessionTracker_InvalidJSON — invalid JSON lines are skipped without
+// error and produce no events.
+// Proves: SKIP_INVALID guarantee.
+func TestSessionTracker_InvalidJSON(t *testing.T) {
+	path := createTempJSONL(t, "not valid json at all{{{{")
+	tracker := NewSessionTracker(path)
+
+	events, err := tracker.ProcessChanges()
+	// SKIP_INVALID assertion: no error
+	if err != nil {
+		t.Fatalf("expected nil error for invalid JSON, got %v", err)
+	}
+	// SKIP_INVALID assertion: no events
+	if len(events) != 0 {
+		t.Fatalf("expected 0 events for invalid JSON line, got %d", len(events))
+	}
+}
+
+// ─────────────────────────────────────────────────────────
 // Helpers — local to this file (no dependency on testutil_test.go helpers
 // that operate on *Watcher)
 // ─────────────────────────────────────────────────────────

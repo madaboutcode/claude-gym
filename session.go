@@ -186,3 +186,64 @@ func (s *SessionState) CheckDormancy(now time.Time) {
 		s.Status = SessionDormant
 	}
 }
+
+// ─────────────────────────────────────────────
+// SessionTracker
+// ─────────────────────────────────────────────
+
+// SessionTracker manages one JSONL file: incremental reading, JSONL parsing,
+// and session state tracking. It composes DeltaReader, SessionParseState, and
+// SessionState into a single per-file unit.
+type SessionTracker struct {
+	SessionParseState           // embedded — parseLine and friends work on this
+	reader   *DeltaReader
+	state    SessionState
+	filePath string
+}
+
+// NewSessionTracker creates a SessionTracker for the given file path.
+// The DeltaReader starts at position 0, SessionParseState is initialized with
+// an empty ActiveTaskAgents map, and SessionState starts in UserNeeded.
+func NewSessionTracker(filePath string) *SessionTracker {
+	return &SessionTracker{
+		SessionParseState: SessionParseState{
+			ActiveTaskAgents: make(map[string]string),
+		},
+		reader:   NewDeltaReader(filePath),
+		state:    NewSessionState(),
+		filePath: filePath,
+	}
+}
+
+// ProcessChanges reads any new complete lines from the file, parses them into
+// Events, updates the session state machine for each event, and returns all
+// events produced. Returns (nil, nil) when there are no new complete lines.
+func (t *SessionTracker) ProcessChanges() ([]Event, error) {
+	lines, err := t.reader.ReadNew()
+	if err != nil {
+		return nil, err
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+
+	var all []Event
+	for _, line := range lines {
+		evts := t.parseLine(line)
+		for _, evt := range evts {
+			t.state.Transition(evt.Type)
+			all = append(all, evt)
+		}
+	}
+	return all, nil
+}
+
+// State returns the current SessionStatus of this session.
+func (t *SessionTracker) State() SessionStatus {
+	return t.state.Status
+}
+
+// CheckDormancy delegates the dormancy check to the underlying SessionState.
+func (t *SessionTracker) CheckDormancy(now time.Time) {
+	t.state.CheckDormancy(now)
+}
