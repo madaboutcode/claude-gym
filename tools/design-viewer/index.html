@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Design Viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+
+<div id="app-layout">
+  <aside id="sidebar">
+    <div class="sidebar-header">Index</div>
+    <nav id="nav-list"></nav>
+  </aside>
+
+  <main id="main-container">
+    <div id="breadcrumb">
+      <a onclick="zoomTo(null)">root</a>
+    </div>
+
+    <div id="content">
+      <div id="loading">Loading...</div>
+    </div>
+  </main>
+</div>
+
+<div id="unresolved-basket" onclick="toggleUnresolvedBody()">
+  <div class="basket-icon">
+    <span class="basket-badge" id="unresolved-count">0</span>
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4H6z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+  </div>
+  <div id="unresolved-body" onclick="event.stopPropagation()">
+    <div class="basket-header">Unresolved Links</div>
+    <div id="unresolved-list"></div>
+    <div id="unresolved-actions">
+      <button class="panel-btn copy" onclick="copyGeneratePrompt()">Generate Prompt</button>
+      <button class="panel-btn clear" onclick="clearUnresolved()">Clear</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<div id="dot-nav" class="dot-nav"></div>
+
+<!-- Global rich tooltip -->
+<div id="info-tooltip" class="info-tooltip">
+  <div class="info-tooltip-name"></div>
+  <div class="info-tooltip-rows"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

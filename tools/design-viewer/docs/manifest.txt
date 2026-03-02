@@ -1,0 +1,6 @@
+docs/walkthrough.md
+docs/watcher.md
+docs/menu.md
+docs/animations.md
+docs/renderer.md
+docs/main.md
