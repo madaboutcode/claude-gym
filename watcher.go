@@ -141,6 +141,18 @@ const (
 	ModeReplay                  // Replay existing conversation
 )
 
+// SessionParseState holds all per-session mutable state used during JSONL parsing.
+// Parse methods are defined on this type; Watcher embeds it so they are promoted.
+type SessionParseState struct {
+	LastTokenUsage      *TokenUsage
+	CurrentTodos        []TodoItem
+	ActiveTaskAgents    map[string]string // tool_use_id -> agent type (for poof detection)
+	PendingPlanApproval string            // tool_use_id of exitplanmode, waiting for user approval
+	PlanApprovalPending bool              // Plan approved cross-conversation, fire on first user message
+	LastPermissionMode  string            // Current permission mode from user messages
+	EscalationArmed     bool              // True after user prompt in elevated mode, waiting for first tool_use
+}
+
 // Watcher monitors Claude Code conversations and emits events
 type Watcher struct {
 	Events      chan Event
@@ -151,22 +163,17 @@ type Watcher struct {
 	lastPos     int64         // Last read position for tailing
 	lastModTime time.Time     // Last modification time of current file
 
-	// State tracking
-	LastTokenUsage     *TokenUsage
-	CurrentTodos       []TodoItem
-	ActiveTaskAgents    map[string]string // tool_use_id -> agent type (for poof detection)
-	PendingPlanApproval  string // tool_use_id of exitplanmode, waiting for user approval
-	PlanApprovalPending  bool   // Plan approved cross-conversation, fire on first user message
-	LastPermissionMode   string // Current permission mode from user messages
-	EscalationArmed      bool   // True after user prompt in elevated mode, waiting for first tool_use
+	SessionParseState
 }
 
 // NewWatcher creates a new event watcher
 func NewWatcher() *Watcher {
 	return &Watcher{
-		Events:           make(chan Event, 100),
-		ReplaySpeed:      200 * time.Millisecond, // Default replay speed
-		ActiveTaskAgents: make(map[string]string),
+		Events:      make(chan Event, 100),
+		ReplaySpeed: 200 * time.Millisecond, // Default replay speed
+		SessionParseState: SessionParseState{
+			ActiveTaskAgents: make(map[string]string),
+		},
 	}
 }
 
@@ -401,7 +408,7 @@ func (w *Watcher) StartReplay(filePath string) error {
 }
 
 // parseLine parses a JSON line and returns events if applicable
-func (w *Watcher) parseLine(line string) []Event {
+func (s *SessionParseState) parseLine(line string) []Event {
 	var msg ClaudeMessage
 	if err := json.Unmarshal([]byte(line), &msg); err != nil {
 		return nil
@@ -411,16 +418,16 @@ func (w *Watcher) parseLine(line string) []Event {
 
 	switch msg.Type {
 	case "system":
-		events = w.parseSystemMessage(msg)
+		events = s.parseSystemMessage(msg)
 
 	case "assistant":
-		events = w.parseAssistantMessage(msg)
+		events = s.parseAssistantMessage(msg)
 
 	case "user":
-		events = w.parseUserMessage(msg)
+		events = s.parseUserMessage(msg)
 
 	case "result":
-		events = w.parseResultMessage(msg)
+		events = s.parseResultMessage(msg)
 
 	case "summary":
 		// Conversation was summarized (after compact)
@@ -436,7 +443,7 @@ func (w *Watcher) parseLine(line string) []Event {
 }
 
 // parseSystemMessage handles system type messages
-func (w *Watcher) parseSystemMessage(msg ClaudeMessage) []Event {
+func (s *SessionParseState) parseSystemMessage(msg ClaudeMessage) []Event {
 	switch msg.Subtype {
 	case "compact_boundary":
 		// Conversation was compacted - Claude should rest/sleep
@@ -465,31 +472,31 @@ func (w *Watcher) parseSystemMessage(msg ClaudeMessage) []Event {
 }
 
 // parseAssistantMessage handles assistant type messages
-func (w *Watcher) parseAssistantMessage(msg ClaudeMessage) []Event {
+func (s *SessionParseState) parseAssistantMessage(msg ClaudeMessage) []Event {
 	var events []Event
 
 	// Update token usage for mana bar
 	if msg.Message.Usage != nil {
-		w.LastTokenUsage = msg.Message.Usage
+		s.LastTokenUsage = msg.Message.Usage
 	}
 
 	// Parse content array
-	content := w.parseMessageContent(msg.Message.Content)
+	content := s.parseMessageContent(msg.Message.Content)
 
 	for _, item := range content {
 		switch item.Type {
 		case "tool_use":
 			// Fire escalation event on first tool_use after user prompt in elevated mode
-			if w.EscalationArmed {
-				w.EscalationArmed = false
+			if s.EscalationArmed {
+				s.EscalationArmed = false
 				events = append(events, Event{
 					Type:    EventPermissionEscalation,
-					Details: w.LastPermissionMode,
+					Details: s.LastPermissionMode,
 				})
 			}
-			evt := w.parseToolUse(item)
+			evt := s.parseToolUse(item)
 			if evt != nil {
-				evt.TokenUsage = w.LastTokenUsage
+				evt.TokenUsage = s.LastTokenUsage
 				events = append(events, *evt)
 			}
 
@@ -503,7 +510,7 @@ func (w *Watcher) parseAssistantMessage(msg ClaudeMessage) []Event {
 			events = append(events, Event{
 				Type:        EventThinking,
 				Details:     details,
-				TokenUsage:  w.LastTokenUsage,
+				TokenUsage:  s.LastTokenUsage,
 				ThoughtText: item.Thinking,
 			})
 
@@ -512,7 +519,7 @@ func (w *Watcher) parseAssistantMessage(msg ClaudeMessage) []Event {
 				events = append(events, Event{
 					Type:       EventThinking,
 					Details:    truncate(item.Text, 40),
-					TokenUsage: w.LastTokenUsage,
+					TokenUsage: s.LastTokenUsage,
 				})
 			}
 		}
@@ -522,16 +529,16 @@ func (w *Watcher) parseAssistantMessage(msg ClaudeMessage) []Event {
 }
 
 // parseUserMessage handles user type messages
-func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
+func (s *SessionParseState) parseUserMessage(msg ClaudeMessage) []Event {
 	var events []Event
 
 	// Detect permission mode transition to elevated
-	prevMode := w.LastPermissionMode
+	prevMode := s.LastPermissionMode
 	if msg.PermissionMode != "" {
-		w.LastPermissionMode = msg.PermissionMode
+		s.LastPermissionMode = msg.PermissionMode
 	}
 
-	content := w.parseMessageContent(msg.Message.Content)
+	content := s.parseMessageContent(msg.Message.Content)
 
 	// Check if this is a tool result or a user prompt
 	hasToolResult := false
@@ -543,8 +550,8 @@ func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
 
 			// Check if this is a Task completion (agent should poof)
 			if item.ToolUseID != "" {
-				if agentType, ok := w.ActiveTaskAgents[item.ToolUseID]; ok {
-					delete(w.ActiveTaskAgents, item.ToolUseID)
+				if agentType, ok := s.ActiveTaskAgents[item.ToolUseID]; ok {
+					delete(s.ActiveTaskAgents, item.ToolUseID)
 					events = append(events, Event{
 						Type:      EventAgentComplete,
 						Details:   agentType,
@@ -558,8 +565,8 @@ func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
 			// The ExitPlanMode tool_result doesn't carry the acceptance permission mode,
 			// so we can't reliably check elevated vs default. In default mode the user
 			// is engaged and can dismiss the prompt, so minor overzealousness is fine.
-			if item.ToolUseID != "" && item.ToolUseID == w.PendingPlanApproval && !item.IsError {
-				w.PendingPlanApproval = ""
+			if item.ToolUseID != "" && item.ToolUseID == s.PendingPlanApproval && !item.IsError {
+				s.PendingPlanApproval = ""
 				events = append(events, Event{
 					Type:    EventPlanApproved,
 					Details: "Plan approved",
@@ -587,8 +594,8 @@ func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
 	// in checkForNewerFile — fire on any user message in the new conversation.
 	// Return early to avoid also emitting EventQuest for the plan implementation prompt,
 	// which would immediately auto-dismiss the wave on the next frame.
-	if w.PlanApprovalPending {
-		w.PlanApprovalPending = false
+	if s.PlanApprovalPending {
+		s.PlanApprovalPending = false
 		events = append(events, Event{
 			Type:    EventPlanApproved,
 			Details: "Plan approved",
@@ -597,15 +604,15 @@ func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
 	}
 
 	// Arm escalation on ANY permission mode transition (including tool_result messages)
-	isElevated := w.LastPermissionMode == "acceptEdits" || w.LastPermissionMode == "bypassPermissions"
+	isElevated := s.LastPermissionMode == "acceptEdits" || s.LastPermissionMode == "bypassPermissions"
 	wasElevated := prevMode == "" || prevMode == "acceptEdits" || prevMode == "bypassPermissions"
 	if isElevated && !wasElevated {
-		w.EscalationArmed = true
+		s.EscalationArmed = true
 	}
 
 	// If not a tool result, this is a user prompt (quest!)
 	if !hasToolResult {
-		text := w.extractUserPromptText(msg.Message.Content)
+		text := s.extractUserPromptText(msg.Message.Content)
 		if text != "" {
 			// Check for think hard patterns
 			thinkLevel := detectThinkLevel(text)
@@ -637,7 +644,7 @@ func (w *Watcher) parseUserMessage(msg ClaudeMessage) []Event {
 }
 
 // parseResultMessage handles result type messages
-func (w *Watcher) parseResultMessage(msg ClaudeMessage) []Event {
+func (s *SessionParseState) parseResultMessage(msg ClaudeMessage) []Event {
 	switch msg.Subtype {
 	case "success":
 		return []Event{{Type: EventSuccess, Details: "Task completed!"}}
@@ -648,7 +655,7 @@ func (w *Watcher) parseResultMessage(msg ClaudeMessage) []Event {
 }
 
 // parseMessageContent parses the message content which can be string or array
-func (w *Watcher) parseMessageContent(raw json.RawMessage) []ContentItem {
+func (s *SessionParseState) parseMessageContent(raw json.RawMessage) []ContentItem {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -669,7 +676,7 @@ func (w *Watcher) parseMessageContent(raw json.RawMessage) []ContentItem {
 }
 
 // extractUserPromptText extracts the user's text from content
-func (w *Watcher) extractUserPromptText(raw json.RawMessage) string {
+func (s *SessionParseState) extractUserPromptText(raw json.RawMessage) string {
 	// Try as string first
 	var text string
 	if err := json.Unmarshal(raw, &text); err == nil {
@@ -690,7 +697,7 @@ func (w *Watcher) extractUserPromptText(raw json.RawMessage) string {
 }
 
 // parseToolUse handles tool_use content items
-func (w *Watcher) parseToolUse(item ContentItem) *Event {
+func (s *SessionParseState) parseToolUse(item ContentItem) *Event {
 	toolName := strings.ToLower(item.Name)
 
 	switch {
@@ -738,7 +745,7 @@ func (w *Watcher) parseToolUse(item ContentItem) *Event {
 		}
 		// Track this Task for poof detection when it completes
 		if item.ID != "" {
-			w.ActiveTaskAgents[item.ID] = agentType
+			s.ActiveTaskAgents[item.ID] = agentType
 		}
 		return evt
 
@@ -752,7 +759,7 @@ func (w *Watcher) parseToolUse(item ContentItem) *Event {
 		var todoInput TodoWriteInput
 		if err := json.Unmarshal(item.Input, &todoInput); err == nil {
 			evt.TodoItems = todoInput.Todos
-			w.CurrentTodos = todoInput.Todos
+			s.CurrentTodos = todoInput.Todos
 
 			// Count status
 			inProgress := 0
@@ -778,7 +785,7 @@ func (w *Watcher) parseToolUse(item ContentItem) *Event {
 	case toolName == "exitplanmode":
 		// Emit as AskUser — user needs to review/approve the plan, so auto-dismiss exercise prompt.
 		// The actual EventPlanApproved fires later when the tool_result comes back approved.
-		w.PendingPlanApproval = item.ID
+		s.PendingPlanApproval = item.ID
 		return &Event{Type: EventAskUser, Details: "Presenting plan", ToolName: item.Name}
 
 	// Skills
