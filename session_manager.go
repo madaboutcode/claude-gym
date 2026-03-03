@@ -149,6 +149,8 @@ func (sm *SessionManager) runDormancySweep(now time.Time) {
 	for _, tracker := range sm.sessions {
 		tracker.CheckDormancy(now)
 	}
+	// Update StatusSynthesizer so Snapshot() reflects dormancy changes.
+	sm.Status.Update(sm.sessions, Event{})
 	// Re-evaluate after dormancy state may have changed.
 	sm.evaluateAggregate()
 }

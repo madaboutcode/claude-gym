@@ -405,6 +405,47 @@ func TestSessionManager_DormancySweep(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────
+// TestDormancySweep_UpdatesSynthesizer
+//
+// GUARANTEE: DORMANCY_UPDATES_SYNTHESIZER — after dormancy timeout,
+// StatusSynthesizer.Snapshot().ActiveSessions decreases.
+// Proof: Create SM with 1 injected session, advance time past dormancy
+// timeout (31 min), trigger sweep, assert Snapshot().ActiveSessions == 0.
+// ─────────────────────────────────────────────────────────
+func TestDormancySweep_UpdatesSynthesizer(t *testing.T) {
+	base := t.TempDir()
+
+	sm := NewSessionManager(base)
+
+	// Inject a session that's been idle for a while but NOT dormant yet.
+	// We'll make it go dormant by calling runDormancySweep with a future time.
+	sessionPath := filepath.Join(base, "test-session.jsonl")
+	tracker := NewSessionTracker(sessionPath)
+	// Put it in ClaudeWorking state with a recent-ish event time
+	tracker.state.Status = SessionClaudeWorking
+	tracker.state.LastEventTime = time.Now()
+	sm.sessions[sessionPath] = tracker
+
+	// Initial update so synthesizer reflects the active session
+	sm.Status.Update(sm.sessions, Event{})
+
+	snap := sm.Status.Snapshot()
+	if snap.ActiveSessions != 1 {
+		t.Fatalf("pre-condition: expected 1 active session, got %d", snap.ActiveSessions)
+	}
+
+	// Advance time 31 minutes past the last event to trigger dormancy
+	futureTime := tracker.state.LastEventTime.Add(31 * time.Minute)
+	sm.runDormancySweep(futureTime)
+
+	// DORMANCY_UPDATES_SYNTHESIZER: Snapshot must reflect the dormancy
+	snap = sm.Status.Snapshot()
+	if snap.ActiveSessions != 0 {
+		t.Errorf("DORMANCY_UPDATES_SYNTHESIZER: expected 0 active sessions after dormancy sweep, got %d", snap.ActiveSessions)
+	}
+}
+
+// ─────────────────────────────────────────────────────────
 // TestSessionManager_EdgeTriggerReset
 //
 // GUARANTEE: After EventAllSessionsBusy fires and a session transitions to
