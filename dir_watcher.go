@@ -57,14 +57,18 @@ func (dw *DirWatcher) Start() error {
 		w.Close()
 		return err
 	}
+	subdirCount := 0
 	for _, entry := range entries {
 		if entry.IsDir() {
 			subdir := filepath.Join(dw.baseDir, entry.Name())
 			if err := w.Add(subdir); err != nil {
 				slog.Warn("dir_watcher: could not watch subdir", "path", subdir, "err", err)
+			} else {
+				subdirCount++
 			}
 		}
 	}
+	slog.Info("dir_watcher: started", "baseDir", dw.baseDir, "existingSubdirs", subdirCount)
 
 	go dw.run()
 	return nil
@@ -105,6 +109,7 @@ func (dw *DirWatcher) handleEvent(event fsnotify.Event) {
 			// Only add watches for immediate subdirectories of baseDir
 			parent := filepath.Dir(path)
 			if parent == dw.baseDir {
+				slog.Info("dir_watcher: new project directory detected", "name", filepath.Base(path))
 				if err := dw.watcher.Add(path); err != nil {
 					slog.Warn("dir_watcher: could not watch new subdir", "path", path, "err", err)
 				}
@@ -127,6 +132,13 @@ func (dw *DirWatcher) handleEvent(event fsnotify.Event) {
 	base := filepath.Base(path)
 	if strings.HasPrefix(base, "agent-") {
 		return
+	}
+
+	// Log new session files vs updates to existing ones.
+	if event.Has(fsnotify.Create) {
+		slog.Info("dir_watcher: new session file", "file", base, "dir", filepath.Base(filepath.Dir(path)))
+	} else {
+		slog.Debug("dir_watcher: session file updated", "file", base)
 	}
 
 	// Send path to channel; drop if full (non-blocking)

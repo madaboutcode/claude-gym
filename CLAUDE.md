@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 go build -o cgym .              # Build binary for current platform
-./cgym                          # Watch current project's Claude conversations
-./cgym watch ~/path/to/project  # Watch specific project
-./cgym replay <jsonl-file>      # Replay a conversation file
+./cgym                          # Watch ALL Claude Code sessions across all projects
+./cgym -v                       # Watch with verbose debug logging
+./cgym replay <jsonl-file>      # Replay a single conversation JSONL file
 
 # Studio mode - asset development with hot reload (not included in release)
 go build -tags debug -o cgym . && ./cgym studio
@@ -21,19 +21,34 @@ go build -tags debug -o cgym . && ./cgym studio
 
 ## Architecture
 
-Claude Gym is an exercise reminder companion for Claude Code users. It watches JSONL conversation logs and prompts the user to do exercises during natural pause points (plan mode, permission escalations). Features a pixel-art developer character in a home office biome.
+Claude Gym is an exercise reminder companion for Claude Code users. It watches ALL Claude Code JSONL conversation logs across all projects simultaneously, triggering exercise prompts when every active session has Claude working (user is genuinely free). Features a pixel-art developer character in a home office biome.
 
-### Core Components
+### Multi-Session Watcher Pipeline
 
-**main.go** - Entry point with CLI parsing (`watch`, `replay`, `studio` subcommands). Contains the main game loop, `AppState`, and event handling.
+Three components form a unidirectional pipeline: **DirWatcher** → **SessionManager** → **Game Loop**.
 
-**menu.go** - State machine for the exercise flow: Idle → Menu → Prompting → PumpUp → Exercising → StopConfirm → Summary. Handles all keyboard input per mode. Exercise mode is fully isolated — no external events can interrupt it.
+**dir_watcher.go** - fsnotify wrapper watching `~/.claude/projects/` and all subdirectories. Emits file paths on a channel when `*.jsonl` files are created or written. Dynamically adds watches for new project directories.
+
+**session.go** - Three composable pieces per session:
+- `DeltaReader` — incremental file reader (open-read-close per call, no held fds). Live sessions use `NewDeltaReaderAtEnd` to skip history.
+- `SessionState` — three-state machine: `ClaudeWorking` / `UserNeeded` / `Dormant` (30min timeout). Pure logic, no I/O.
+- `SessionTracker` — composes DeltaReader + `SessionParseState` + SessionState into a per-file unit. `ProcessChanges()` reads new lines, parses events, updates state.
+
+**session_manager.go** - Owns the session map and aggregate trigger. Single goroutine reads from DirWatcher, dispatches to SessionTrackers, updates `StatusSynthesizer`, forwards only actionable events through channel (8 types). Edge-triggered `EventAllSessionsBusy` fires on false→true transition (all non-dormant sessions in ClaudeWorking).
+
+**status_synthesizer.go** - Thread-safe snapshot of multi-session state (`ClaudeActivity`, active/busy counts). Written by SessionManager goroutine, polled by game loop each frame via `Snapshot()`. Absorbs noisy events so the channel stays small.
+
+**watcher.go** - Contains `SessionParseState` (JSONL parsing logic, event classification) and `ReplayWatcher` (replay-only, used by `cgym replay`). Live watching uses SessionManager instead.
+
+### Game Loop & UI
+
+**main.go** - Entry point with CLI parsing (`replay`, `studio` subcommands, or default all-session mode). Contains the game loop with drain-all-events pattern, status polling, and deferred `SessionManager.Start()`.
+
+**menu.go** - State machine for exercise flow: Idle → Menu → Prompting → PumpUp → Exercising → StopConfirm → Summary. Triggers on `EventAllSessionsBusy` (all sessions busy = user is free). Exercise mode is fully isolated — no external events can interrupt it.
 
 **exercises.go** - Exercise config loader. Reads `exercises.json` for exercise definitions (name, animation row, reps, bubble text).
 
 **animations.go** - Animation state machine managing animation types: Idle, CoffeeSip, Wave, PumpUp, ChairDips, ArmCircles. Each has frame timing, loop mode, and optional completion callbacks.
-
-**watcher.go** - File watcher that monitors `~/.claude/projects/[encoded-path]/*.jsonl`. Parses JSON lines, extracts events, and emits typed `Event` structs through a channel. Supports live tailing and replay modes.
 
 ### Renderer Architecture
 
@@ -59,12 +74,14 @@ Claude Gym is an exercise reminder companion for Claude Code users. It watches J
 - `generate.py` - Base developer character (32x32)
 - `generate_exercises.py` - Exercise animation spritesheet
 
-### Event Flow
+### Event Flow (Live Mode)
 
-1. Watcher parses JSONL and emits `Event{Type, Details, ...}`
-2. `MenuState.HandleEvent()` checks for plan_start/permission_escalation events (only when idle, respects cooldown)
-3. If triggered, character waves and prompts "Time to exercise!"
-4. User accepts → PumpUp animation → Exercise loop (Tab to advance, Esc → Enter to stop)
+1. DirWatcher detects `*.jsonl` write via fsnotify → sends file path to SessionManager
+2. SessionManager dispatches to SessionTracker → reads new lines, parses events, updates session state
+3. StatusSynthesizer absorbs all events for activity snapshot; only 8 actionable event types forwarded through channel
+4. Aggregate trigger: if ALL non-dormant sessions are ClaudeWorking (edge-triggered), emit `EventAllSessionsBusy`
+5. Game loop drains channel, `MenuState.HandleEvent()` triggers exercise prompt on `EventAllSessionsBusy`
+6. User accepts → PumpUp animation → Exercise loop (Tab to advance, Esc → Enter to stop)
 
 ## Key Constants
 
@@ -116,15 +133,15 @@ go test ./... -run TestX  # Run specific test
 
 ## Jumpstart
 
-**Updated:** 2026-03-02
+**Updated:** 2026-03-03
 
 ### What This Project Does
 
-Claude Gym watches Claude Code's JSONL conversation logs and interrupts the developer at natural pause points (plan mode, permission prompts) to prompt desk exercises. A pixel-art developer character lives in a home office biome and animates through exercise sequences. Distributed as an npm package that downloads pre-built Go binaries.
+Claude Gym watches ALL Claude Code JSONL conversation logs across every project simultaneously. When every active session has Claude working (the user is genuinely free), it prompts desk exercises. A pixel-art developer character lives in a home office biome and animates through exercise sequences. Distributed as an npm package that downloads pre-built Go binaries.
 
 ### System Mental Model
 
-Three subsystems talk in one direction: the **watcher** detects pause events from JSONL logs → the **menu state machine** decides whether to trigger an exercise → the **renderer** draws the character and UI. The Raylib game loop ties them together. Sprite assets are generated separately via Python scripts in `cmd/devsprite/`.
+A unidirectional pipeline: **DirWatcher** (fsnotify on `~/.claude/projects/`) → **SessionManager** (per-session trackers + aggregate trigger) → **Game Loop** (drain events, poll status, render). The SessionManager runs a single goroutine that owns all session state. Only 8 actionable event types reach the game loop channel; noisy events are absorbed by **StatusSynthesizer** which the game loop polls each frame for activity snapshots. Exercise prompts trigger on `EventAllSessionsBusy` — an edge-triggered signal meaning all non-dormant sessions have Claude working.
 
 ### Module Map
 
@@ -136,6 +153,7 @@ Three subsystems talk in one direction: the **watcher** detects pause events fro
 | `cmd/readme_art/` | Python script generating README hero art | No |
 | `scripts/` | npm postinstall — downloads release binary | No |
 | `bin/` | Pre-built binaries bundled in npm package | No |
+| `tasks/` | Sprint artifacts for multi-session watcher feature | No |
 | `tools/design-viewer/` | Standalone HTML design doc viewer tool | Yes |
 
 ### Directory Structure
@@ -151,6 +169,7 @@ claude-gym/
 │   └── readme_art/    # README hero image generation (Python)
 ├── scripts/           # npm postinstall script
 ├── bin/               # Bundled binaries for npm distribution
+├── tasks/             # Sprint tracking (context, decisions, progress)
 └── tools/
     └── design-viewer/ # Standalone architecture doc viewer
 ```

@@ -200,10 +200,17 @@ func makeResultMessage(subtype string) string {
 	return string(b)
 }
 
+// newParseState creates a SessionParseState suitable for parser tests.
+func newParseState() *SessionParseState {
+	return &SessionParseState{
+		ActiveTaskAgents: make(map[string]string),
+	}
+}
+
 // mustParseOneLine is a helper that calls parseLine and asserts exactly one event is returned.
-func mustParseOneLine(t *testing.T, w *Watcher, line string) Event {
+func mustParseOneLine(t *testing.T, s *SessionParseState, line string) Event {
 	t.Helper()
-	events := w.parseLine(line)
+	events := s.parseLine(line)
 	if len(events) != 1 {
 		t.Fatalf("expected 1 event, got %d for line: %s", len(events), line)
 	}

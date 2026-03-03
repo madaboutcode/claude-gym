@@ -68,10 +68,10 @@ func printUsage() {
 
 Usage:
   cgym                    Watch all Claude Code sessions across all projects
-  cgym watch [dir]        Watch a specific directory's conversation
   cgym replay <file>      Replay an existing conversation JSONL file
 
 Options:
+  -v, --verbose         Enable debug logging
   -s, --speed <ms>      Replay speed in milliseconds (default: 200)
   -h, --help            Show this help message`)
 }
@@ -79,12 +79,25 @@ Options:
 func main() {
 	// Load config early so we can init the logger with the correct debug flag
 	config := LoadConfig("config.json")
-	InitLogger(config.Debug)
+
+	// Strip -v flag from args before parsing subcommands.
+	var filteredArgs []string
+	verbose := false
+	for _, a := range os.Args[1:] {
+		if a == "-v" || a == "--verbose" {
+			verbose = true
+		} else {
+			filteredArgs = append(filteredArgs, a)
+		}
+	}
+	InitLogger(config.Debug || verbose)
 
 	var err error
 	var events chan Event
+	var statusSynthesizer *StatusSynthesizer
+	var sm *SessionManager // started later, after window init
 
-	args := os.Args[1:]
+	args := filteredArgs
 
 	if len(args) == 0 {
 		homeDir, _ := os.UserHomeDir()
@@ -95,38 +108,15 @@ func main() {
 			slog.Error("failed to create projects directory", "error", err)
 			os.Exit(1)
 		}
-		sm := NewSessionManager(baseDir)
-		err = sm.Start()
-		if err != nil {
-			slog.Error("failed to start session manager", "error", err)
-			os.Exit(1)
-		}
+		sm = NewSessionManager(baseDir)
 		events = sm.Events
+		statusSynthesizer = sm.Status
 		slog.Info("watching all sessions", "dir", baseDir)
 	} else {
-		watcher := NewWatcher()
 		switch args[0] {
 		case "-h", "--help", "help":
 			printUsage()
 			os.Exit(0)
-
-		case "watch":
-			dir := "."
-			if len(args) > 1 {
-				dir = args[1]
-			}
-			err = watcher.FindProjectConversation(dir)
-			if err != nil {
-				slog.Error("failed to find project conversation", "error", err)
-				os.Exit(1)
-			}
-			err = watcher.StartLive()
-			if err != nil {
-				slog.Error("startup failed", "error", err)
-				os.Exit(1)
-			}
-			events = watcher.Events
-			slog.Info("watching", "file", watcher.FilePath)
 
 		case "replay":
 			if len(args) < 2 {
@@ -135,6 +125,7 @@ func main() {
 				os.Exit(1)
 			}
 			filePath := args[1]
+			watcher := NewReplayWatcher()
 
 			for i := 2; i < len(args); i++ {
 				if args[i] == "-s" || args[i] == "--speed" {
@@ -154,25 +145,16 @@ func main() {
 				os.Exit(1)
 			}
 			events = watcher.Events
-			slog.Info("watching", "file", watcher.FilePath)
+			slog.Info("replaying", "file", watcher.FilePath)
 
 		case "studio":
 			runStudio()
 			os.Exit(0)
 
 		default:
-			err = watcher.FindProjectConversation(args[0])
-			if err != nil {
-				slog.Error("failed to find project conversation", "error", err)
-				os.Exit(1)
-			}
-			err = watcher.StartLive()
-			if err != nil {
-				slog.Error("startup failed", "error", err)
-				os.Exit(1)
-			}
-			events = watcher.Events
-			slog.Info("watching", "file", watcher.FilePath)
+			fmt.Fprintf(os.Stderr, "Unknown command: %s\n", args[0])
+			printUsage()
+			os.Exit(1)
 		}
 	}
 
@@ -209,15 +191,40 @@ func main() {
 	exerciseLog := LoadExerciseLog()
 	menuState.ExerciseLog = exerciseLog
 
+	// Start SessionManager now — after window init and right before the game
+	// loop so the consumer is ready to drain events immediately. Starting
+	// earlier causes events to pile up in the channel with no reader.
+	if sm != nil {
+		if err := sm.Start(); err != nil {
+			slog.Error("failed to start session manager", "error", err)
+			os.Exit(1)
+		}
+	}
+
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 
-		// Process events from watcher or session manager
-		select {
-		case event := <-events:
-			appState.HandleEvent(event)
-			menuState.HandleEvent(event, animations)
-		default:
+		// Drain all pending events this frame. Producers (JSONL replay, file
+		// watcher) can burst hundreds of events at once, so we consume everything
+		// available rather than just one per frame.
+	drain:
+		for {
+			select {
+			case event := <-events:
+				appState.HandleEvent(event)
+				menuState.HandleEvent(event, animations)
+			default:
+				break drain
+			}
+		}
+
+		// Poll synthesized status for activity tracking (multi-session mode only).
+		if statusSynthesizer != nil {
+			status := statusSynthesizer.Snapshot()
+			if status.ActiveSessions > 0 {
+				appState.IsActive = true
+				appState.LastActivityTime = 0
+			}
 		}
 
 		// Handle input — menu takes priority

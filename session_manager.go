@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -10,6 +11,7 @@ import (
 // aggregate trigger when every non-dormant session has Claude working.
 type SessionManager struct {
 	Events      chan Event
+	Status      *StatusSynthesizer   // polled by game loop each frame
 	dirWatcher  *DirWatcher
 	sessions    map[string]*SessionTracker // filePath → tracker
 	startTime   time.Time                  // only track files modified after this
@@ -22,7 +24,8 @@ type SessionManager struct {
 // Call Start() to begin watching.
 func NewSessionManager(baseDir string) *SessionManager {
 	return &SessionManager{
-		Events:    make(chan Event, 100),
+		Events:    make(chan Event, 20),  // was 100 — only actionable events now
+		Status:    &StatusSynthesizer{},
 		sessions:  make(map[string]*SessionTracker),
 		startTime: time.Now(),
 		baseDir:   baseDir,
@@ -79,6 +82,8 @@ func (sm *SessionManager) run() {
 
 // handleFileChange processes a file change notification from DirWatcher.
 func (sm *SessionManager) handleFileChange(filePath string) {
+	slog.Debug("session_manager: handleFileChange", "path", filepath.Base(filePath))
+
 	// POST_START_ONLY: skip files that were last modified before startTime.
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -87,6 +92,7 @@ func (sm *SessionManager) handleFileChange(filePath string) {
 		return
 	}
 	if info.ModTime().Before(sm.startTime) {
+		slog.Debug("session_manager: skipping pre-start file", "path", filepath.Base(filePath), "modTime", info.ModTime(), "startTime", sm.startTime)
 		return
 	}
 
@@ -95,6 +101,7 @@ func (sm *SessionManager) handleFileChange(filePath string) {
 	if !exists {
 		tracker = NewSessionTracker(filePath)
 		sm.sessions[filePath] = tracker
+		slog.Info("session_manager: new SessionTracker created", "path", filepath.Base(filePath), "lastPos", tracker.reader.lastPos)
 	}
 
 	// Process new lines and forward events.
@@ -103,7 +110,29 @@ func (sm *SessionManager) handleFileChange(filePath string) {
 		slog.Warn("session_manager: ProcessChanges failed", "path", filePath, "err", err)
 		return
 	}
+
+	// Count actionable events for logging.
+	actionableCount := 0
 	for _, evt := range events {
+		if actionableEventTypes[evt.Type] {
+			actionableCount++
+		}
+	}
+	slog.Debug("session_manager: processed changes", "path", filepath.Base(filePath), "total", len(events), "actionable", actionableCount, "filtered", len(events)-actionableCount)
+
+	// Update synthesizer with the latest event (covers ALL events for activity tracking).
+	if len(events) > 0 {
+		sm.Status.Update(sm.sessions, events[len(events)-1])
+	}
+
+	// Forward only actionable events to the game loop channel.
+	// Noisy events (EventThinking, EventReading, EventBash, etc.) are absorbed
+	// by the StatusSynthesizer — the game loop polls its snapshot each frame.
+	for _, evt := range events {
+		if !actionableEventTypes[evt.Type] {
+			continue
+		}
+		slog.Debug("session_manager: forwarding actionable event", "path", filepath.Base(filePath), "type", evt.Type)
 		select {
 		case sm.Events <- evt:
 		default:
@@ -148,6 +177,8 @@ func (sm *SessionManager) evaluateAggregate() {
 	}
 
 	currentAllBusy := nonDormantCount > 0 && allWorking
+
+	slog.Debug("session_manager: evaluateAggregate", "nonDormantCount", nonDormantCount, "allWorking", allWorking, "currentAllBusy", currentAllBusy, "lastAllBusy", sm.lastAllBusy, "emitting", currentAllBusy && !sm.lastAllBusy)
 
 	// Edge-triggered: emit only on false → true transition.
 	if currentAllBusy && !sm.lastAllBusy {

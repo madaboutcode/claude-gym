@@ -101,10 +101,11 @@ func appendJSONLFile(t *testing.T, path string, lines ...string) {
 // ─────────────────────────────────────────────────────────
 // TestSessionManager_CreatesTracker
 //
-// GUARANTEE: Events from a new .jsonl file are forwarded to the Events channel.
-// Proof: Start SessionManager on temp dir. Create a subdirectory. Write an
-// assistant tool_use line to a .jsonl file in that subdir. The EventBash event
-// must appear on the Events channel.
+// GUARANTEE: A new .jsonl file is detected, a tracker is created, and events
+// are processed into the StatusSynthesizer.
+// Proof: Start SessionManager on temp dir. Create a subdirectory. Write a
+// Bash tool_use line. The StatusSynthesizer must reflect ActivityRunning.
+// (EventBash is a noisy event — it goes to the synthesizer, not the channel.)
 // ─────────────────────────────────────────────────────────
 func TestSessionManager_CreatesTracker(t *testing.T) {
 	base := t.TempDir()
@@ -119,15 +120,32 @@ func TestSessionManager_CreatesTracker(t *testing.T) {
 	// Give the watcher a moment to initialize.
 	time.Sleep(50 * time.Millisecond)
 
-	// Write an assistant Bash tool_use line to a new .jsonl file.
+	// Phase 1: Create the file with a dummy line to trigger tracker creation.
 	target := filepath.Join(sub, "session.jsonl")
-	writeJSONLFile(t, target,
+	writeJSONLFile(t, target, makeSystemMessage("init"))
+
+	// Phase 2: Wait for fsnotify + handleFileChange to create the tracker.
+	time.Sleep(100 * time.Millisecond)
+
+	// Phase 3: Append a Bash tool_use — absorbed by synthesizer (not channel).
+	appendJSONLFile(t, target,
 		makeAssistantToolUse("Bash", "tu-1", map[string]any{"command": "ls"}),
 	)
 
-	// GUARANTEE: EventBash must appear on the Events channel.
-	if !waitForEventType(sm.Events, EventBash, 3*time.Second) {
-		t.Error("CREATES_TRACKER: expected EventBash on Events channel, got nothing within timeout")
+	// GUARANTEE: StatusSynthesizer reflects the event within a reasonable time.
+	deadline := time.After(3 * time.Second)
+	for {
+		status := sm.Status.Snapshot()
+		if status.Activity == ActivityRunning && status.ActiveSessions > 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Errorf("CREATES_TRACKER: expected ActivityRunning with active sessions, got activity=%v sessions=%d",
+				sm.Status.Snapshot().Activity, sm.Status.Snapshot().ActiveSessions)
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -191,17 +209,23 @@ func TestSessionManager_AggregateTrigger(t *testing.T) {
 	file1 := filepath.Join(sub1, "session-a.jsonl")
 	file2 := filepath.Join(sub2, "session-b.jsonl")
 
-	// Write a tool_use to file1 first → first session ClaudeWorking, second not yet tracked.
-	writeJSONLFile(t, file1,
+	// Phase 1: Create file1 with a dummy line to trigger tracker creation.
+	writeJSONLFile(t, file1, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append the real tool_use to file1 — first session ClaudeWorking.
+	appendJSONLFile(t, file1,
 		makeAssistantToolUse("Bash", "tu-a1", map[string]any{"command": "make"}),
 	)
 
 	// Small delay to let the first notification process.
 	time.Sleep(100 * time.Millisecond)
 
-	// Write a tool_use to file2 → second session also ClaudeWorking.
+	// Phase 1: Create file2 with a dummy line to trigger tracker creation.
+	writeJSONLFile(t, file2, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append the real tool_use to file2 — second session also ClaudeWorking.
 	// This should trigger the aggregate.
-	writeJSONLFile(t, file2,
+	appendJSONLFile(t, file2,
 		makeAssistantToolUse("Bash", "tu-b1", map[string]any{"command": "go build"}),
 	)
 
@@ -236,12 +260,22 @@ func TestSessionManager_EdgeTriggered(t *testing.T) {
 	file1 := filepath.Join(sub1, "session-e1.jsonl")
 	file2 := filepath.Join(sub2, "session-e2.jsonl")
 
-	// Get both sessions into ClaudeWorking state.
-	writeJSONLFile(t, file1,
+	// Two-phase write: create BOTH files first so both trackers exist in
+	// initial (non-ClaudeWorking) state. This prevents an intermediate aggregate
+	// fire when file1 goes ClaudeWorking before file2's tracker is created —
+	// which would reset lastAllBusy and allow a spurious second fire later.
+	writeJSONLFile(t, file1, makeSystemMessage("init"))
+	writeJSONLFile(t, file2, makeSystemMessage("init"))
+	// Wait for fsnotify + handleFileChange to process both creates.
+	time.Sleep(150 * time.Millisecond)
+
+	// Now append tool_use to file1 — only session1 becomes ClaudeWorking (not all busy yet).
+	appendJSONLFile(t, file1,
 		makeAssistantToolUse("Bash", "tu-e1a", map[string]any{"command": "make"}),
 	)
 	time.Sleep(100 * time.Millisecond)
-	writeJSONLFile(t, file2,
+	// Append tool_use to file2 — both sessions now ClaudeWorking → aggregate fires ONCE.
+	appendJSONLFile(t, file2,
 		makeAssistantToolUse("Bash", "tu-e2a", map[string]any{"command": "go test"}),
 	)
 
@@ -288,10 +322,12 @@ func TestSessionManager_UserNeededBlocks(t *testing.T) {
 	file1 := filepath.Join(sub1, "session-u1.jsonl")
 	file2 := filepath.Join(sub2, "session-u2.jsonl")
 
-	// Session 1: start with a tool_use so it exists as ClaudeWorking,
-	// then transition it to UserNeeded via a user prompt.
-	// This ensures session 1 is tracked before session 2 appears.
-	writeJSONLFile(t, file1,
+	// Session 1: two-phase write to get it into ClaudeWorking, then UserNeeded.
+	// Phase 1: Create file1 to trigger tracker creation.
+	writeJSONLFile(t, file1, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append tool_use — session1 becomes ClaudeWorking.
+	appendJSONLFile(t, file1,
 		makeAssistantToolUse("Bash", "tu-u1", map[string]any{"command": "make"}),
 	)
 	time.Sleep(100 * time.Millisecond)
@@ -304,9 +340,13 @@ func TestSessionManager_UserNeededBlocks(t *testing.T) {
 	)
 	time.Sleep(100 * time.Millisecond)
 
-	// Session 2: ClaudeWorking via Bash tool_use.
+	// Session 2: two-phase write to get it into ClaudeWorking.
 	// At this point session1=UserNeeded, session2=ClaudeWorking → NOT all busy.
-	writeJSONLFile(t, file2,
+	// Phase 1: Create file2 to trigger tracker creation.
+	writeJSONLFile(t, file2, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append tool_use — session2 becomes ClaudeWorking.
+	appendJSONLFile(t, file2,
 		makeAssistantToolUse("Bash", "tu-u2", map[string]any{"command": "go build"}),
 	)
 
@@ -345,9 +385,13 @@ func TestSessionManager_DormancySweep(t *testing.T) {
 	}
 	defer sm.Stop()
 
-	// Now create a real active session (ClaudeWorking) via a file write.
+	// Now create a real active session (ClaudeWorking) via a two-phase write.
 	activePath := filepath.Join(sub, "active-session.jsonl")
-	writeJSONLFile(t, activePath,
+	// Phase 1: Create the file to trigger tracker creation.
+	writeJSONLFile(t, activePath, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append the real content AFTER the tracker exists.
+	appendJSONLFile(t, activePath,
 		makeAssistantToolUse("Bash", "tu-d1", map[string]any{"command": "ls"}),
 	)
 
@@ -381,8 +425,11 @@ func TestSessionManager_EdgeTriggerReset(t *testing.T) {
 
 	file1 := filepath.Join(sub, "session-r1.jsonl")
 
-	// Phase 1: ClaudeWorking → triggers EventAllSessionsBusy
-	writeJSONLFile(t, file1,
+	// Phase 1: Create the file to trigger tracker creation (content won't be seen).
+	writeJSONLFile(t, file1, makeSystemMessage("init"))
+	time.Sleep(100 * time.Millisecond)
+	// Phase 2: Append the real content — ClaudeWorking → triggers EventAllSessionsBusy.
+	appendJSONLFile(t, file1,
 		makeAssistantToolUse("Bash", "tu-r1a", map[string]any{"command": "make"}),
 	)
 	if !waitForEventType(sm.Events, EventAllSessionsBusy, 3*time.Second) {

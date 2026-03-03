@@ -237,6 +237,95 @@ func TestDeltaReader_BufferLimit(t *testing.T) {
 	}
 }
 
+// TestDeltaReader_AtEnd — create a DeltaReaderAtEnd on a file that already has
+// content; ReadNew() skips the existing content and only returns lines written
+// after creation.
+// Proves: AT_END guarantee — NewDeltaReaderAtEnd starts past existing content.
+func TestDeltaReader_AtEnd(t *testing.T) {
+	// Create a file with initial content (a few JSONL lines).
+	path := createTempJSONL(t,
+		`{"type":"system"}`,
+		`{"type":"user"}`,
+		`{"type":"assistant"}`,
+	)
+
+	// Create the reader AFTER the initial content exists.
+	dr := NewDeltaReaderAtEnd(path)
+
+	// AT_END: initial content must be skipped — ReadNew() returns nothing.
+	lines, err := dr.ReadNew()
+	if err != nil {
+		t.Fatalf("unexpected error on first ReadNew(): %v", err)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("expected 0 lines (initial content skipped), got %d: %v", len(lines), lines)
+	}
+
+	// Append new lines after the reader was created.
+	appendToFile(t, path, `{"type":"new_line_1"}`)
+	appendToFile(t, path, `{"type":"new_line_2"}`)
+
+	// AT_END: only the new lines must be returned.
+	lines, err = dr.ReadNew()
+	if err != nil {
+		t.Fatalf("unexpected error on second ReadNew(): %v", err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 new lines, got %d: %v", len(lines), lines)
+	}
+	if lines[0] != `{"type":"new_line_1"}` {
+		t.Errorf("lines[0] = %q, want %q", lines[0], `{"type":"new_line_1"}`)
+	}
+	if lines[1] != `{"type":"new_line_2"}` {
+		t.Errorf("lines[1] = %q, want %q", lines[1], `{"type":"new_line_2"}`)
+	}
+}
+
+// TestDeltaReader_AtEnd_MissingFile — create a DeltaReaderAtEnd for a path
+// that does not exist yet. ReadNew() returns (nil, nil) until the file appears,
+// then returns lines written to it.
+// Proves: AT_END behaves identically to NewDeltaReader for missing files.
+func TestDeltaReader_AtEnd_MissingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/not-yet.jsonl"
+
+	// File does not exist — create the reader before the file.
+	dr := NewDeltaReaderAtEnd(path)
+
+	// ReadNew() on a missing file must return (nil, nil).
+	lines, err := dr.ReadNew()
+	if err != nil {
+		t.Fatalf("expected nil error for missing file, got %v", err)
+	}
+	if lines != nil {
+		t.Fatalf("expected nil slice for missing file, got %v", lines)
+	}
+
+	// Now create the file and write some lines.
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("{\"type\":\"appeared_1\"}\n")
+	f.WriteString("{\"type\":\"appeared_2\"}\n")
+	f.Close()
+
+	// ReadNew() must return both lines written after the file was created.
+	lines, err = dr.ReadNew()
+	if err != nil {
+		t.Fatalf("unexpected error after file created: %v", err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines after file creation, got %d: %v", len(lines), lines)
+	}
+	if lines[0] != `{"type":"appeared_1"}` {
+		t.Errorf("lines[0] = %q, want %q", lines[0], `{"type":"appeared_1"}`)
+	}
+	if lines[1] != `{"type":"appeared_2"}` {
+		t.Errorf("lines[1] = %q, want %q", lines[1], `{"type":"appeared_2"}`)
+	}
+}
+
 // ─────────────────────────────────────────────────────────
 // SessionState tests
 // ─────────────────────────────────────────────────────────
@@ -384,8 +473,13 @@ func TestSessionTracker_ProcessChanges(t *testing.T) {
 	readLine := makeAssistantToolUse("Read", "tu-2", map[string]any{"file_path": "/tmp/x"})
 	questLine := makeUserPrompt("What is going on?")
 
-	path := createTempJSONL(t, bashLine, readLine, questLine)
+	// Create tracker on empty file, then append — mirrors live usage where
+	// the tracker starts at EOF and only sees new content.
+	path := createTempJSONL(t)
 	tracker := NewSessionTracker(path)
+	appendToFile(t, path, bashLine)
+	appendToFile(t, path, readLine)
+	appendToFile(t, path, questLine)
 
 	events, err := tracker.ProcessChanges()
 	if err != nil {
@@ -412,9 +506,10 @@ func TestSessionTracker_ProcessChanges(t *testing.T) {
 // Proves: STATE_SYNC guarantee.
 func TestSessionTracker_StateUpdates(t *testing.T) {
 	bashLine := makeAssistantToolUse("Bash", "tu-1", map[string]any{"command": "ls"})
-	path := createTempJSONL(t, bashLine)
+	path := createTempJSONL(t)
 
 	tracker := NewSessionTracker(path)
+	appendToFile(t, path, bashLine)
 
 	// First ProcessChanges: Bash tool_use → ClaudeWorking.
 	if _, err := tracker.ProcessChanges(); err != nil {
@@ -456,8 +551,9 @@ func TestSessionTracker_EmptyFile(t *testing.T) {
 // error and produce no events.
 // Proves: SKIP_INVALID guarantee.
 func TestSessionTracker_InvalidJSON(t *testing.T) {
-	path := createTempJSONL(t, "not valid json at all{{{{")
+	path := createTempJSONL(t)
 	tracker := NewSessionTracker(path)
+	appendToFile(t, path, "not valid json at all{{{{")
 
 	events, err := tracker.ProcessChanges()
 	// SKIP_INVALID assertion: no error
@@ -472,7 +568,7 @@ func TestSessionTracker_InvalidJSON(t *testing.T) {
 
 // ─────────────────────────────────────────────────────────
 // Helpers — local to this file (no dependency on testutil_test.go helpers
-// that operate on *Watcher)
+// that operate on *SessionParseState)
 // ─────────────────────────────────────────────────────────
 
 // writeRaw writes bytes directly to a file without appending a newline.

@@ -10,7 +10,7 @@ import (
 // ============================================================
 
 func TestParseLine_InvalidJSON(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	events := w.parseLine("not json")
 	if len(events) != 0 {
 		t.Errorf("expected no events for invalid JSON, got %d", len(events))
@@ -18,7 +18,7 @@ func TestParseLine_InvalidJSON(t *testing.T) {
 }
 
 func TestParseLine_UserPrompt(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeUserPrompt("implement the feature")
 	evt := mustParseOneLine(t, w, line)
 
@@ -34,7 +34,7 @@ func TestParseLine_UserPrompt(t *testing.T) {
 }
 
 func TestParseLine_UserPrompt_Truncated(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	longText := strings.Repeat("a", 200)
 	line := makeUserPrompt(longText)
 	evt := mustParseOneLine(t, w, line)
@@ -52,7 +52,7 @@ func TestParseLine_UserPrompt_Truncated(t *testing.T) {
 }
 
 func TestParseLine_AssistantThinking_Short(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantThinking("I should check the imports first")
 	evt := mustParseOneLine(t, w, line)
 
@@ -68,7 +68,7 @@ func TestParseLine_AssistantThinking_Short(t *testing.T) {
 }
 
 func TestParseLine_AssistantThinking_Long(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	// Thinking longer than 500 chars → "Deep thinking..."
 	longThinking := strings.Repeat("a", 600)
 	line := makeAssistantThinking(longThinking)
@@ -83,7 +83,7 @@ func TestParseLine_AssistantThinking_Long(t *testing.T) {
 }
 
 func TestParseLine_AssistantText(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantText("Here is the result you requested.")
 	evt := mustParseOneLine(t, w, line)
 
@@ -104,7 +104,7 @@ func TestParseLine_AssistantText(t *testing.T) {
 // ============================================================
 
 func TestParseLine_ToolUse_Read(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Read", "tu_001", map[string]any{"file_path": "/tmp/foo.go"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -117,7 +117,7 @@ func TestParseLine_ToolUse_Read(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Glob(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Glob", "tu_002", map[string]any{"pattern": "**/*.go"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -127,7 +127,7 @@ func TestParseLine_ToolUse_Glob(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Grep(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Grep", "tu_003", map[string]any{"pattern": "func main"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -137,7 +137,7 @@ func TestParseLine_ToolUse_Grep(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Bash(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Bash", "tu_004", map[string]any{"command": "ls -la"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -150,7 +150,7 @@ func TestParseLine_ToolUse_Bash(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_GitPush(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Bash", "tu_005", map[string]any{"command": "git push origin main"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -163,7 +163,7 @@ func TestParseLine_ToolUse_GitPush(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Write(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Write", "tu_006", map[string]any{"file_path": "/tmp/out.go", "content": "package main"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -176,7 +176,7 @@ func TestParseLine_ToolUse_Write(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Edit(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Edit", "tu_007", map[string]any{"file_path": "/tmp/out.go", "old_string": "x", "new_string": "y"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -186,7 +186,7 @@ func TestParseLine_ToolUse_Edit(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_Task(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Task", "tu_task_1", map[string]any{
 		"description":   "Search for patterns",
 		"subagent_type": "claude-haiku-4-5",
@@ -210,7 +210,7 @@ func TestParseLine_ToolUse_Task(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_EnterPlanMode(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("EnterPlanMode", "tu_plan_1", map[string]any{})
 	evt := mustParseOneLine(t, w, line)
 
@@ -224,7 +224,7 @@ func TestParseLine_ToolUse_EnterPlanMode(t *testing.T) {
 
 func TestParseLine_ToolUse_ExitPlanMode(t *testing.T) {
 	// ExitPlanMode emits EventAskUser (not EventPlanApproved — approval comes via tool_result)
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("ExitPlanMode", "tu_exit_1", map[string]any{"plan": "do the thing"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -238,7 +238,7 @@ func TestParseLine_ToolUse_ExitPlanMode(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_AskUserQuestion(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("AskUserQuestion", "tu_ask_1", map[string]any{"question": "Which approach?"})
 	evt := mustParseOneLine(t, w, line)
 
@@ -251,7 +251,7 @@ func TestParseLine_ToolUse_AskUserQuestion(t *testing.T) {
 }
 
 func TestParseLine_ToolUse_TodoWrite(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("TodoWrite", "tu_todo_1", map[string]any{
 		"todos": []map[string]any{
 			{"content": "Write tests", "status": "in_progress"},
@@ -282,7 +282,7 @@ func TestParseLine_ToolUse_TodoWrite(t *testing.T) {
 // ============================================================
 
 func TestParseLine_SystemCompact(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeSystemCompact(50000)
 	evt := mustParseOneLine(t, w, line)
 
@@ -301,7 +301,7 @@ func TestParseLine_SystemCompact(t *testing.T) {
 }
 
 func TestParseLine_SystemCompact_NoMetadata(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeSystemMessage("compact_boundary")
 	evt := mustParseOneLine(t, w, line)
 
@@ -314,7 +314,7 @@ func TestParseLine_SystemCompact_NoMetadata(t *testing.T) {
 }
 
 func TestParseLine_SystemTurnComplete(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeSystemMessage("stop_hook_summary")
 	evt := mustParseOneLine(t, w, line)
 
@@ -325,7 +325,7 @@ func TestParseLine_SystemTurnComplete(t *testing.T) {
 
 func TestParseLine_SystemTurnDuration(t *testing.T) {
 	// Newer Claude Code versions emit "turn_duration" instead of "stop_hook_summary"
-	w := NewWatcher()
+	w := newParseState()
 	line := makeSystemMessage("turn_duration")
 	evt := mustParseOneLine(t, w, line)
 
@@ -336,7 +336,7 @@ func TestParseLine_SystemTurnDuration(t *testing.T) {
 
 func TestParseLine_ToolUse_Agent(t *testing.T) {
 	// Newer Claude Code uses "Agent" tool name instead of "Task"
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantToolUse("Agent", "tu_agent_new", map[string]any{
 		"description":   "Explore codebase",
 		"subagent_type": "Explore",
@@ -356,7 +356,7 @@ func TestParseLine_ToolUse_Agent(t *testing.T) {
 }
 
 func TestParseLine_SystemInit_Default(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	// Unknown system subtypes fall through to the default EventSystemInit
 	line := makeSystemMessage("session_start")
 	evt := mustParseOneLine(t, w, line)
@@ -367,7 +367,7 @@ func TestParseLine_SystemInit_Default(t *testing.T) {
 }
 
 func TestParseLine_SystemLocalCommand_NoEvent(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeSystemMessage("local_command")
 	events := w.parseLine(line)
 	if len(events) != 0 {
@@ -380,7 +380,7 @@ func TestParseLine_SystemLocalCommand_NoEvent(t *testing.T) {
 // ============================================================
 
 func TestParseLine_ResultSuccess(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeResultMessage("success")
 	evt := mustParseOneLine(t, w, line)
 
@@ -390,7 +390,7 @@ func TestParseLine_ResultSuccess(t *testing.T) {
 }
 
 func TestParseLine_ResultError(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeResultMessage("error_max_turns")
 	evt := mustParseOneLine(t, w, line)
 
@@ -403,7 +403,7 @@ func TestParseLine_ResultError(t *testing.T) {
 }
 
 func TestParseLine_ResultErrorDuringExecution(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeResultMessage("error_during_execution")
 	evt := mustParseOneLine(t, w, line)
 
@@ -417,7 +417,7 @@ func TestParseLine_ResultErrorDuringExecution(t *testing.T) {
 // ============================================================
 
 func TestParseLine_TokenUsageTracked(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeAssistantTextWithUsage("hello", 1200, 300)
 	_ = w.parseLine(line)
 
@@ -433,7 +433,7 @@ func TestParseLine_TokenUsageTracked(t *testing.T) {
 }
 
 func TestParseLine_TokenUsage_AttachedToEvent(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	// First set usage via a text message
 	_ = w.parseLine(makeAssistantTextWithUsage("setup", 500, 100))
 	// Then tool use should carry the LastTokenUsage
@@ -447,7 +447,7 @@ func TestParseLine_TokenUsage_AttachedToEvent(t *testing.T) {
 }
 
 func TestParseLine_TaskAgentTracking(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 
 	// 1. Spawn an agent
 	spawnLine := makeAssistantToolUse("Task", "tu_agent_42", map[string]any{
@@ -488,7 +488,7 @@ func TestParseLine_TaskAgentTracking(t *testing.T) {
 }
 
 func TestParseLine_PermissionEscalation(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 
 	// The escalation condition is: isElevated && !wasElevated
 	// wasElevated is true when prevMode == "" OR prevMode is already elevated.
@@ -533,7 +533,7 @@ func TestParseLine_PermissionEscalation(t *testing.T) {
 }
 
 func TestParseLine_PermissionEscalation_FromDefault_BypassPermissions(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 
 	// Transition from literal "default" to bypassPermissions should arm escalation
 	_ = w.parseLine(makeUserPromptWithMode("setup", "default"))
@@ -546,7 +546,7 @@ func TestParseLine_PermissionEscalation_FromDefault_BypassPermissions(t *testing
 func TestParseLine_PermissionEscalation_NotArmed_FromEmpty(t *testing.T) {
 	// When prevMode is "" (never set), wasElevated is true, so escalation does NOT arm.
 	// This captures the specific behavior: going from no-mode to acceptEdits doesn't arm.
-	w := NewWatcher()
+	w := newParseState()
 
 	_ = w.parseLine(makeUserPromptWithMode("go for it", "acceptEdits"))
 	if w.EscalationArmed {
@@ -555,7 +555,7 @@ func TestParseLine_PermissionEscalation_NotArmed_FromEmpty(t *testing.T) {
 }
 
 func TestParseLine_PlanApproval(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 
 	// 1. ExitPlanMode → sets PendingPlanApproval
 	_ = w.parseLine(makeAssistantToolUse("ExitPlanMode", "tu_plan_exit", map[string]any{}))
@@ -583,7 +583,7 @@ func TestParseLine_PlanApproval(t *testing.T) {
 }
 
 func TestParseLine_PlanApproval_ErrorDoesNotApprove(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 
 	// ExitPlanMode
 	_ = w.parseLine(makeAssistantToolUse("ExitPlanMode", "tu_plan_rejected", map[string]any{}))
@@ -631,7 +631,7 @@ func TestDetectThinkLevel(t *testing.T) {
 }
 
 func TestParseLine_UserPrompt_ThinkHard(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeUserPrompt("think hard about the architecture")
 	evt := mustParseOneLine(t, w, line)
 
@@ -644,7 +644,7 @@ func TestParseLine_UserPrompt_ThinkHard(t *testing.T) {
 }
 
 func TestParseLine_UserPrompt_Ultrathink(t *testing.T) {
-	w := NewWatcher()
+	w := newParseState()
 	line := makeUserPrompt("ultrathink this entire system")
 	evt := mustParseOneLine(t, w, line)
 

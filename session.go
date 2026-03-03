@@ -2,7 +2,9 @@ package main
 
 import (
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -19,8 +21,21 @@ type DeltaReader struct {
 }
 
 // NewDeltaReader creates a DeltaReader for the given file path.
+// Reading starts at position 0 — suitable for replay mode where you want all history.
 func NewDeltaReader(filePath string) *DeltaReader {
 	return &DeltaReader{filePath: filePath}
+}
+
+// NewDeltaReaderAtEnd creates a DeltaReader that starts at the current end of
+// the file. Only lines written AFTER creation will be returned by ReadNew().
+// If the file doesn't exist yet, behaves identically to NewDeltaReader.
+func NewDeltaReaderAtEnd(filePath string) *DeltaReader {
+	dr := &DeltaReader{filePath: filePath}
+	if info, err := os.Stat(filePath); err == nil {
+		dr.lastPos = info.Size()
+	}
+	slog.Debug("session: NewDeltaReaderAtEnd", "path", filepath.Base(filePath), "lastPos", dr.lastPos)
+	return dr
 }
 
 // ReadNew opens the file, reads any bytes written since the last call, closes
@@ -75,6 +90,7 @@ func (d *DeltaReader) ReadNew() ([]string, error) {
 
 	// Advance position.
 	d.lastPos += int64(n)
+	slog.Debug("session: DeltaReader.ReadNew read new content", "path", filepath.Base(d.filePath), "bytesRead", n)
 
 	// Prepend any previously buffered partial line.
 	data := append(d.partialBuf, newBytes...)
@@ -101,6 +117,7 @@ func (d *DeltaReader) ReadNew() ([]string, error) {
 		data = data[idx+1:]
 	}
 
+	slog.Debug("session: DeltaReader.ReadNew produced lines", "path", filepath.Base(d.filePath), "lines", len(lines))
 	return lines, nil
 }
 
@@ -167,14 +184,21 @@ var userNeededEvents = map[EventType]bool{
 // Transition updates the session state based on the incoming event type.
 // LastEventTime is always updated regardless of whether the status changes.
 func (s *SessionState) Transition(eventType EventType) {
+	prev := s.Status
 	s.LastEventTime = time.Now()
 
 	if claudeWorkingEvents[eventType] {
 		s.Status = SessionClaudeWorking
+		if prev != s.Status {
+			slog.Debug("session: state transition", "from", prev, "to", s.Status, "trigger", eventType)
+		}
 		return
 	}
 	if userNeededEvents[eventType] {
 		s.Status = SessionUserNeeded
+		if prev != s.Status {
+			slog.Debug("session: state transition", "from", prev, "to", s.Status, "trigger", eventType)
+		}
 		return
 	}
 	// Unknown / unclassified event: update timestamp only, no state change.
@@ -203,14 +227,15 @@ type SessionTracker struct {
 }
 
 // NewSessionTracker creates a SessionTracker for the given file path.
-// The DeltaReader starts at position 0, SessionParseState is initialized with
-// an empty ActiveTaskAgents map, and SessionState starts in UserNeeded.
+// The DeltaReader starts at EOF so only new lines are processed — live sessions
+// don't replay their full history. SessionParseState is initialized with an
+// empty ActiveTaskAgents map, and SessionState starts in UserNeeded.
 func NewSessionTracker(filePath string) *SessionTracker {
 	return &SessionTracker{
 		SessionParseState: SessionParseState{
 			ActiveTaskAgents: make(map[string]string),
 		},
-		reader:   NewDeltaReader(filePath),
+		reader:   NewDeltaReaderAtEnd(filePath),
 		state:    NewSessionState(),
 		filePath: filePath,
 	}

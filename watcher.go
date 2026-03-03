@@ -4,11 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -134,16 +131,8 @@ type TaskInput struct {
 	Prompt       string `json:"prompt"`
 }
 
-// WatchMode determines how the watcher operates
-type WatchMode int
-
-const (
-	ModeLive   WatchMode = iota // Watch active conversation
-	ModeReplay                  // Replay existing conversation
-)
-
 // SessionParseState holds all per-session mutable state used during JSONL parsing.
-// Parse methods are defined on this type; Watcher embeds it so they are promoted.
+// Parse methods are defined on this type; both ReplayWatcher and SessionTracker embed it.
 type SessionParseState struct {
 	LastTokenUsage      *TokenUsage
 	CurrentTodos        []TodoItem
@@ -154,226 +143,29 @@ type SessionParseState struct {
 	EscalationArmed     bool              // True after user prompt in elevated mode, waiting for first tool_use
 }
 
-// Watcher monitors Claude Code conversations and emits events
-type Watcher struct {
+// ReplayWatcher replays a recorded JSONL conversation file and emits events.
+// For live multi-session watching, use SessionManager instead.
+type ReplayWatcher struct {
 	Events      chan Event
-	Mode        WatchMode
 	FilePath    string        // Path to JSONL file
-	ProjectDir  string        // Claude project directory (for checking new files)
 	ReplaySpeed time.Duration // Delay between events in replay mode
-	lastPos     int64         // Last read position for tailing
-	lastModTime time.Time     // Last modification time of current file
 
 	SessionParseState
 }
 
-// NewWatcher creates a new event watcher
-func NewWatcher() *Watcher {
-	return &Watcher{
+// NewReplayWatcher creates a new replay watcher
+func NewReplayWatcher() *ReplayWatcher {
+	return &ReplayWatcher{
 		Events:      make(chan Event, 100),
-		ReplaySpeed: 200 * time.Millisecond, // Default replay speed
+		ReplaySpeed: 200 * time.Millisecond,
 		SessionParseState: SessionParseState{
 			ActiveTaskAgents: make(map[string]string),
 		},
 	}
 }
 
-// FindProjectConversation finds the latest conversation file for a project directory
-func (w *Watcher) FindProjectConversation(projectDir string) error {
-	// Convert project path to Claude's encoded format
-	// /Users/foo/project -> -Users-foo-project
-	absPath, err := filepath.Abs(projectDir)
-	if err != nil {
-		return fmt.Errorf("failed to get absolute path: %w", err)
-	}
-
-	encoded := strings.ReplaceAll(absPath, "/", "-")
-	claudeProjectDir := filepath.Join(os.Getenv("HOME"), ".claude", "projects", encoded)
-	w.ProjectDir = claudeProjectDir
-
-	// Check if project directory exists
-	if _, err := os.Stat(claudeProjectDir); os.IsNotExist(err) {
-		return fmt.Errorf("no Claude conversations found for %s\nlooked in: %s", projectDir, claudeProjectDir)
-	}
-
-	// Find the most recently modified .jsonl file (excluding agent- files)
-	filePath, modTime, err := w.findNewestConversation()
-	if err != nil {
-		return err
-	}
-
-	w.FilePath = filePath
-	w.lastModTime = modTime
-	return nil
-}
-
-// findNewestConversation finds the most recently modified conversation file
-func (w *Watcher) findNewestConversation() (string, time.Time, error) {
-	entries, err := os.ReadDir(w.ProjectDir)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to read project directory: %w", err)
-	}
-
-	var jsonlFiles []os.DirEntry
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jsonl") {
-			// Skip agent files - they're subagent sessions
-			if !strings.HasPrefix(entry.Name(), "agent-") {
-				jsonlFiles = append(jsonlFiles, entry)
-			}
-		}
-	}
-
-	if len(jsonlFiles) == 0 {
-		return "", time.Time{}, fmt.Errorf("no conversation files found in %s", w.ProjectDir)
-	}
-
-	// Sort by modification time, newest first
-	sort.Slice(jsonlFiles, func(i, j int) bool {
-		infoI, _ := jsonlFiles[i].Info()
-		infoJ, _ := jsonlFiles[j].Info()
-		return infoI.ModTime().After(infoJ.ModTime())
-	})
-
-	info, _ := jsonlFiles[0].Info()
-	return filepath.Join(w.ProjectDir, jsonlFiles[0].Name()), info.ModTime(), nil
-}
-
-// StartLive begins watching the conversation file for new events
-func (w *Watcher) StartLive() error {
-	if w.FilePath == "" {
-		return fmt.Errorf("no file path set, call FindProjectConversation first")
-	}
-
-	w.Mode = ModeLive
-
-	// Open file and seek to end (we only want new events)
-	file, err := os.Open(w.FilePath)
-	if err != nil {
-		return fmt.Errorf("failed to open conversation file: %w", err)
-	}
-
-	// Seek to end
-	pos, err := file.Seek(0, io.SeekEnd)
-	if err != nil {
-		file.Close()
-		return fmt.Errorf("failed to seek to end: %w", err)
-	}
-	w.lastPos = pos
-	file.Close()
-
-	// Emit init event
-	w.Events <- Event{Type: EventSystemInit, Details: "Watching: " + filepath.Base(w.FilePath)}
-
-	go w.tailFile()
-	return nil
-}
-
-// tailFile continuously watches for new lines in the file
-func (w *Watcher) tailFile() {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	checkCounter := 0
-	const checkInterval = 20 // Check for newer files every 2 seconds (20 * 100ms)
-
-	for range ticker.C {
-		checkCounter++
-
-		// Periodically check if a newer conversation file was created
-		if checkCounter >= checkInterval {
-			checkCounter = 0
-			if w.checkForNewerFile() {
-				continue // Switched to new file, restart loop
-			}
-		}
-
-		file, err := os.Open(w.FilePath)
-		if err != nil {
-			continue
-		}
-
-		// Check if file has grown
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			continue
-		}
-
-		if info.Size() > w.lastPos {
-			// Seek to last position and read new content
-			file.Seek(w.lastPos, io.SeekStart)
-			scanner := bufio.NewScanner(file)
-
-			// Increase buffer for large lines
-			buf := make([]byte, 0, 1024*1024)
-			scanner.Buffer(buf, 10*1024*1024)
-
-			for scanner.Scan() {
-				line := scanner.Text()
-				if events := w.parseLine(line); len(events) > 0 {
-					for _, evt := range events {
-						w.Events <- evt
-					}
-				}
-			}
-
-			w.lastPos = info.Size()
-		}
-
-		file.Close()
-	}
-}
-
-// checkForNewerFile checks if a newer conversation file exists and switches to it
-func (w *Watcher) checkForNewerFile() bool {
-	if w.ProjectDir == "" {
-		return false
-	}
-
-	filePath, modTime, err := w.findNewestConversation()
-	if err != nil {
-		return false
-	}
-
-	// If we found a different file that's newer, switch to it
-	if filePath != w.FilePath && modTime.After(w.lastModTime) {
-		oldFile := filepath.Base(w.FilePath)
-		newFile := filepath.Base(filePath)
-
-		w.FilePath = filePath
-		w.lastModTime = modTime
-		w.lastPos = 0 // Start from beginning of new file
-
-		// If a plan approval was pending, the new conversation means the plan was approved
-		// (Claude Code rejects ExitPlanMode with is_error=True and starts a new conversation).
-		// Defer the trigger until we see the permission mode on the first user message.
-		if w.PendingPlanApproval != "" {
-			w.PlanApprovalPending = true
-			w.PendingPlanApproval = ""
-		}
-
-		// Reset stale state from old conversation
-		w.LastPermissionMode = ""
-		w.EscalationArmed = false
-
-		// Notify about the switch
-		w.Events <- Event{
-			Type:    EventSystemInit,
-			Details: fmt.Sprintf("Switched: %s", newFile),
-		}
-
-		// Log the switch
-		slog.Info("switched conversation file", "from", oldFile, "to", newFile)
-		return true
-	}
-
-	return false
-}
-
 // StartReplay plays through an existing conversation file
-func (w *Watcher) StartReplay(filePath string) error {
-	w.Mode = ModeReplay
+func (w *ReplayWatcher) StartReplay(filePath string) error {
 	w.FilePath = filePath
 
 	file, err := os.Open(filePath)
