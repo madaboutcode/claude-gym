@@ -101,6 +101,9 @@ GUARANTEES:
   - File is opened, read, and closed within each ReadNew() call (no held fds)
   - Detects file truncation (size < lastPos) and resets to beginning
   - Returns empty slice and nil error if no new complete lines exist
+  - NewDeltaReaderAtEnd() starts at current EOF — only lines written
+    AFTER creation are returned (used by live sessions to skip history)
+  - NewDeltaReader() starts at position 0 (used by replay mode)
 
 EXPECTS:
   - File path set at construction and does not change
@@ -195,7 +198,10 @@ CONTRACT: SessionManager
 GUARANTEES:
   - Watches all of ~/.claude/projects/ via DirWatcher
   - Creates SessionTrackers only for files modified after startTime
-  - All parsed Events from all sessions flow to the Events channel
+  - Forwards only actionable events (8 types) through the Events channel;
+    noisy events (EventThinking, EventReading, EventBash, etc.) are
+    absorbed by StatusSynthesizer for activity tracking
+  - Updates StatusSynthesizer with every event for game loop polling
   - Emits EventAllSessionsBusy when:
     (a) at least 1 non-dormant session exists, AND
     (b) ALL non-dormant sessions are in ClaudeWorking state, AND
@@ -225,6 +231,31 @@ KNOWN LIMITATIONS:
     and back to ClaudeWorking.
   - Option C: sessions active before cgym starts are invisible until their
     next write. Gap is at most one event (seconds).
+```
+
+### StatusSynthesizer (`status_synthesizer.go`)
+
+```
+CONTRACT: StatusSynthesizer
+
+GUARANTEES:
+  - Snapshot() returns a ClaudeStatus copy (safe from any goroutine)
+  - Update() recomputes status from session map + latest event
+  - ClaudeActivity reflects the most recent event type (coding, running,
+    thinking, waiting, or idle)
+  - ActiveSessions counts non-dormant sessions
+  - BusySessions counts sessions in ClaudeWorking state
+  - actionableEventTypes defines the 8 event types forwarded through
+    the channel; all others are absorbed here
+
+EXPECTS:
+  - Update() called only from SessionManager.run() goroutine
+  - Snapshot() called from game loop (or any thread)
+
+DOES NOT:
+  - Make trigger decisions (SessionManager's job)
+  - Forward events (just stores snapshots)
+  - Know about MenuState or animations
 ```
 
 ### SessionParseState (extracted from `watcher.go`)
@@ -291,12 +322,6 @@ UNCHANGED:
 ---
 
 ## Challenges and Gotchas
-
-### Parsing extraction is the riskiest refactor
-
-The `parseLine()` family of methods on `Watcher` references `w.*` fields throughout. These must become methods on `SessionParseState`. The method signatures change (`w *Watcher` → `s *SessionParseState`). Every `w.LastTokenUsage`, `w.ActiveTaskAgents`, etc. becomes `s.LastTokenUsage`, `s.ActiveTaskAgents`. This is mechanical but touches every parse method.
-
-**Mitigation:** Do this as a pure extract-and-rename — no logic changes. Test that replay mode produces identical events before and after.
 
 ### FSEvents coalescing is a non-issue if DeltaReader is correct
 
