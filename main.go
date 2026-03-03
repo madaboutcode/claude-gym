@@ -5,11 +5,18 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"time"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
+
+func init() {
+	// Both GLFW (Raylib) and Cocoa (systray) need the main OS thread on macOS.
+	// Lock the main goroutine to it before either library touches it.
+	runtime.LockOSThread()
+}
 
 const (
 	screenWidth  = 320
@@ -163,15 +170,18 @@ func main() {
 		}
 	}
 
-	// In live mode, hide the window by default. The tray icon is the main UI;
-	// the Raylib window only shows when a break is triggered (D6).
-	if isLiveMode {
-		rl.SetConfigFlags(rl.FlagWindowResizable | rl.FlagWindowHidden)
-	} else {
-		rl.SetConfigFlags(rl.FlagWindowResizable)
-	}
+	// Init window visible first — macOS needs a visible window to fully activate
+	// the Cocoa app, which is required for NSStatusItem (tray icon) to register.
+	// We hide the window immediately after init in live mode.
+	rl.SetConfigFlags(rl.FlagWindowResizable)
 	rl.InitWindow(screenWidth*windowScale, screenHeight*windowScale, windowTitle)
 	defer rl.CloseWindow()
+
+	// Hide the window now that Cocoa is activated. Tray icon is the main UI;
+	// the Raylib window only shows when a break is triggered (D6).
+	if isLiveMode {
+		rl.SetWindowState(rl.FlagWindowHidden)
+	}
 
 	rl.SetExitKey(0) // Disable Esc closing the window — we use Esc for menu navigation
 	rl.SetTargetFPS(60)
@@ -209,6 +219,7 @@ func main() {
 	var notifier *Notifier
 	var trayManager *TrayManager
 	var quitRequested atomic.Bool
+	var showWindowRequested atomic.Bool
 
 	if isLiveMode {
 		var cfgErr error
@@ -236,10 +247,16 @@ func main() {
 			quitRequested.Store(true)
 		}
 
+		onShowWindow := func() {
+			showWindowRequested.Store(true)
+		}
+
 		trayManager = NewTrayManager()
-		start, end := trayManager.Init(cfg, onReload, onQuit)
+		start, end := trayManager.Init(cfg, onReload, onQuit, onShowWindow)
+		slog.Info("tray: calling start()")
 		start()
 		defer end()
+		slog.Info("tray: start() returned")
 
 		slog.Info("health companion initialised", "profile", cfg.Profile)
 	}
@@ -264,6 +281,12 @@ func main() {
 		// Check for quit requested from tray goroutine (Fix 1: safe cross-goroutine quit).
 		if quitRequested.Load() {
 			break
+		}
+		// Check for show window requested from tray menu.
+		if showWindowRequested.CompareAndSwap(true, false) {
+			rl.ClearWindowState(rl.FlagWindowHidden)
+			rl.ClearWindowState(rl.FlagWindowUnfocused)
+			slog.Info("tray: show window")
 		}
 		dt := rl.GetFrameTime()
 
