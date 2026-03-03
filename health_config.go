@@ -115,7 +115,33 @@ func LoadHealthConfig() (*HealthConfig, error) {
 		return &cfg, nil
 	}
 
+	// Guard against zero-value intervals (invalid — would trigger immediately).
+	// This happens when Save() serializes a partially-initialized struct.
+	cfg.applyDefaults()
+
 	return &cfg, nil
+}
+
+// applyDefaults fills in zero-value numeric fields with sensible defaults.
+// Zero is never a valid interval — it causes immediate triggers. This guards
+// against corrupted configs (e.g. Save() serializing a partially-initialized struct).
+func (c *HealthConfig) applyDefaults() {
+	defaults := DefaultHealthConfig()
+	if c.MicrobreakIntervalMinutes <= 0 {
+		c.MicrobreakIntervalMinutes = defaults.MicrobreakIntervalMinutes
+	}
+	if c.FullExerciseIntervalMinutes <= 0 {
+		c.FullExerciseIntervalMinutes = defaults.FullExerciseIntervalMinutes
+	}
+	if c.ClaudeBusyThresholdSeconds <= 0 {
+		c.ClaudeBusyThresholdSeconds = defaults.ClaudeBusyThresholdSeconds
+	}
+	if c.MaxSittingMinutes <= 0 {
+		c.MaxSittingMinutes = defaults.MaxSittingMinutes
+	}
+	if c.CooldownAfterDismissMinutes <= 0 {
+		c.CooldownAfterDismissMinutes = defaults.CooldownAfterDismissMinutes
+	}
 }
 
 // Save writes the current config to disk at the same path LoadHealthConfig reads from.

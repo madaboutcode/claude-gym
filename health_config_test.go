@@ -202,6 +202,56 @@ func TestHealthConfig_Save(t *testing.T) {
 	}
 }
 
+// TestHealthConfig_ZeroValuesGetDefaults verifies that a config with explicit zero values
+// (from a corrupted Save) gets defaults applied — 0 is never a valid interval.
+// This is THE bug: setProfile saves only "profile" field, serializing zero values for
+// all intervals. On reload, JSON 0 overwrites the defaults, causing MaxSitting=0
+// and immediate break triggers.
+func TestHealthConfig_ZeroValuesGetDefaults(t *testing.T) {
+	dir := t.TempDir()
+	setConfigDir(t, dir)
+
+	configDir := filepath.Join(dir, "claude-gym")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatalf("failed to create config dir: %v", err)
+	}
+
+	// This is the exact corrupted config from disk — all intervals are 0.
+	corrupted := `{
+		"profile": "active",
+		"microbreak_interval_minutes": 0,
+		"full_exercise_interval_minutes": 0,
+		"claude_busy_threshold_seconds": 0,
+		"max_sitting_minutes": 0,
+		"cooldown_after_dismiss_minutes": 0,
+		"sound_enabled": false,
+		"notifications_enabled": false
+	}`
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(corrupted), 0644); err != nil {
+		t.Fatalf("failed to write corrupted config: %v", err)
+	}
+
+	cfg, err := LoadHealthConfig()
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+
+	defaults := DefaultHealthConfig()
+	if cfg.MaxSittingMinutes != defaults.MaxSittingMinutes {
+		t.Errorf("max_sitting_minutes: got %d, want %d (default)", cfg.MaxSittingMinutes, defaults.MaxSittingMinutes)
+	}
+	if cfg.MicrobreakIntervalMinutes != defaults.MicrobreakIntervalMinutes {
+		t.Errorf("microbreak_interval_minutes: got %d, want %d (default)", cfg.MicrobreakIntervalMinutes, defaults.MicrobreakIntervalMinutes)
+	}
+	if cfg.ClaudeBusyThresholdSeconds != defaults.ClaudeBusyThresholdSeconds {
+		t.Errorf("claude_busy_threshold_seconds: got %d, want %d (default)", cfg.ClaudeBusyThresholdSeconds, defaults.ClaudeBusyThresholdSeconds)
+	}
+	// Profile should be preserved — it's not an interval.
+	if cfg.Profile != "active" {
+		t.Errorf("profile: got %q, want %q", cfg.Profile, "active")
+	}
+}
+
 // writeJSON marshals v as JSON and writes it to path.
 func writeJSON(t *testing.T, path string, v interface{}) {
 	t.Helper()
