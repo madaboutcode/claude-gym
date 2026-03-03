@@ -99,6 +99,9 @@ func main() {
 
 	args := filteredArgs
 
+	// isLiveMode tracks whether we're in live (multi-session) mode vs replay mode.
+	isLiveMode := false
+
 	if len(args) == 0 {
 		homeDir, _ := os.UserHomeDir()
 		baseDir := filepath.Join(homeDir, ".claude", "projects")
@@ -111,6 +114,7 @@ func main() {
 		sm = NewSessionManager(baseDir)
 		events = sm.Events
 		statusSynthesizer = sm.Status
+		isLiveMode = true
 		slog.Info("watching all sessions", "dir", baseDir)
 	} else {
 		switch args[0] {
@@ -158,7 +162,13 @@ func main() {
 		}
 	}
 
-	rl.SetConfigFlags(rl.FlagWindowResizable)
+	// In live mode, hide the window by default. The tray icon is the main UI;
+	// the Raylib window only shows when a break is triggered (D6).
+	if isLiveMode {
+		rl.SetConfigFlags(rl.FlagWindowResizable | rl.FlagWindowHidden)
+	} else {
+		rl.SetConfigFlags(rl.FlagWindowResizable)
+	}
 	rl.InitWindow(screenWidth*windowScale, screenHeight*windowScale, windowTitle)
 	defer rl.CloseWindow()
 
@@ -191,6 +201,47 @@ func main() {
 	exerciseLog := LoadExerciseLog()
 	menuState.ExerciseLog = exerciseLog
 
+	// Health companion components — live mode only.
+	var cfg *HealthConfig
+	var tracker *ActivityTracker
+	var picker *ExercisePicker
+	var notifier *Notifier
+	var trayManager *TrayManager
+
+	if isLiveMode {
+		var cfgErr error
+		cfg, cfgErr = LoadHealthConfig()
+		if cfgErr != nil {
+			slog.Warn("health_config: load failed, using defaults", "error", cfgErr)
+			defaults := DefaultHealthConfig()
+			cfg = &defaults
+		}
+
+		idleDetector := NewIdleDetector()
+		tracker = NewActivityTracker(idleDetector, statusSynthesizer)
+		picker = NewExercisePicker(exercises)
+		notifier = NewNotifier(cfg)
+
+		onReload := func() {
+			if reloadErr := cfg.Reload(); reloadErr != nil {
+				slog.Warn("tray: config reload failed", "error", reloadErr)
+			}
+			slog.Info("tray: config reloaded", "profile", cfg.Profile)
+		}
+
+		onQuit := func() {
+			slog.Info("tray: quit requested")
+			rl.CloseWindow()
+		}
+
+		trayManager = NewTrayManager(cfg, onReload, onQuit)
+		start, end := trayManager.Init(cfg, onReload, onQuit)
+		start()
+		defer end()
+
+		slog.Info("health companion initialised", "profile", cfg.Profile)
+	}
+
 	// Start SessionManager now — after window init and right before the game
 	// loop so the consumer is ready to drain events immediately. Starting
 	// earlier causes events to pile up in the channel with no reader.
@@ -200,6 +251,9 @@ func main() {
 			os.Exit(1)
 		}
 	}
+
+	// prevMode tracks the previous frame's menu mode to detect transitions.
+	prevMode := menuState.Mode
 
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
@@ -225,6 +279,48 @@ func main() {
 				appState.IsActive = true
 				appState.LastActivityTime = 0
 			}
+		}
+
+		// Health companion update — live mode only.
+		if isLiveMode && tracker != nil {
+			tracker.Update(dt)
+
+			// Day rollover: reset daily exercise picker state.
+			if tracker.DayChanged() {
+				picker.ResetDaily()
+			}
+
+			// Evaluate break scheduler (pure function — no side effects).
+			decision := EvaluateBreak(tracker.Snapshot(), *cfg, time.Now())
+
+			if decision.Type != BreakNone {
+				slog.Info("break triggered", "type", decision.Type, "reason", decision.Reason)
+				tracker.StartBreak()
+				exercise := picker.Pick(decision.Type, cfg.Profile)
+				if notifyErr := notifier.AlertBreak("Claude Gym", exercise.Name); notifyErr != nil {
+					slog.Warn("notifier: alert failed", "error", notifyErr)
+				}
+				rl.ClearWindowState(rl.FlagWindowHidden)
+				rl.ClearWindowState(rl.FlagWindowUnfocused)
+				menuState.TriggerBreak(decision.Type, exercise, animations)
+			}
+
+			// Detect mode transitions.
+			currentMode := menuState.Mode
+			if prevMode == ModeSummary && currentMode == ModeIdle {
+				// Exercise round completed: record break and hide window.
+				tracker.RecordBreak(menuState.LastBreakType)
+				rl.SetWindowState(rl.FlagWindowHidden)
+				slog.Info("break completed", "type", menuState.LastBreakType)
+			} else if prevMode == ModePrompting && currentMode == ModeIdle {
+				// Prompt dismissed: record dismiss and hide window.
+				tracker.RecordDismiss()
+				rl.SetWindowState(rl.FlagWindowHidden)
+				slog.Info("break dismissed")
+			}
+
+			// Update tray tooltip each frame.
+			trayManager.UpdateTooltip(tracker.Snapshot(), nil)
 		}
 
 		// Handle input — menu takes priority
@@ -256,5 +352,8 @@ func main() {
 		rl.DrawTexturePro(target.Texture, sourceRec, destRec, rl.Vector2{}, 0, rl.White)
 
 		rl.EndDrawing()
+
+		// Track previous mode for transition detection next frame.
+		prevMode = menuState.Mode
 	}
 }

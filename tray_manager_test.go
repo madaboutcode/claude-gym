@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -124,8 +125,8 @@ func TestTrayManager_ReloadCallback(t *testing.T) {
 	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
 
-	reloadCount := 0
-	onReload := func() { reloadCount++ }
+	var reloadCount atomic.Int32
+	onReload := func() { reloadCount.Add(1) }
 
 	tm := newTrayManager(cfg, onReload, nil, backend)
 	_, _ = tm.Init(cfg, onReload, nil)
@@ -147,12 +148,12 @@ func TestTrayManager_ReloadCallback(t *testing.T) {
 
 	// Wait for the goroutine to process the click.
 	deadline := time.Now().Add(200 * time.Millisecond)
-	for time.Now().Before(deadline) && reloadCount == 0 {
+	for time.Now().Before(deadline) && reloadCount.Load() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	if reloadCount != 1 {
-		t.Errorf("RELOAD_CALLBACK: expected onReload called 1 time, got %d", reloadCount)
+	if reloadCount.Load() != 1 {
+		t.Errorf("RELOAD_CALLBACK: expected onReload called 1 time, got %d", reloadCount.Load())
 	}
 }
 
@@ -162,8 +163,8 @@ func TestTrayManager_QuitCallback(t *testing.T) {
 	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
 
-	quitCount := 0
-	onQuit := func() { quitCount++ }
+	var quitCount atomic.Int32
+	onQuit := func() { quitCount.Add(1) }
 
 	tm := newTrayManager(cfg, nil, onQuit, backend)
 	_, _ = tm.Init(cfg, nil, onQuit)
@@ -179,12 +180,12 @@ func TestTrayManager_QuitCallback(t *testing.T) {
 	quitItem.click()
 
 	deadline := time.Now().Add(200 * time.Millisecond)
-	for time.Now().Before(deadline) && quitCount == 0 {
+	for time.Now().Before(deadline) && quitCount.Load() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	if quitCount != 1 {
-		t.Errorf("QUIT_CALLBACK: expected onQuit called 1 time, got %d", quitCount)
+	if quitCount.Load() != 1 {
+		t.Errorf("QUIT_CALLBACK: expected onQuit called 1 time, got %d", quitCount.Load())
 	}
 }
 
@@ -226,8 +227,15 @@ func TestTrayManager_ProfileClick_UpdatesConfigAndCallsReload(t *testing.T) {
 	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
 
-	reloadCount := 0
-	onReload := func() { reloadCount++ }
+	var reloadCount atomic.Int32
+	// profileAfterReload captures cfg.Profile inside the onReload callback, which runs
+	// in the listenMenuClicks goroutine — safe because the write to cfg.Profile happens
+	// before the onReload call in setProfile().
+	profileAfterReload := make(chan string, 1)
+	onReload := func() {
+		reloadCount.Add(1)
+		profileAfterReload <- cfg.Profile
+	}
 
 	tm := newTrayManager(cfg, onReload, nil, backend)
 	_, _ = tm.Init(cfg, onReload, nil)
@@ -240,16 +248,19 @@ func TestTrayManager_ProfileClick_UpdatesConfigAndCallsReload(t *testing.T) {
 	activeSubItem := profileItem.subItems[2]
 	activeSubItem.click()
 
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for time.Now().Before(deadline) && reloadCount == 0 {
-		time.Sleep(5 * time.Millisecond)
+	// Wait for onReload to fire (signals that setProfile completed).
+	var gotProfile string
+	select {
+	case gotProfile = <-profileAfterReload:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("PROFILE_CLICK_UPDATES_CONFIG: timed out waiting for onReload callback")
 	}
 
-	if cfg.Profile != "active" {
-		t.Errorf("PROFILE_CLICK_UPDATES_CONFIG: expected cfg.Profile to be 'active', got %q", cfg.Profile)
+	if gotProfile != "active" {
+		t.Errorf("PROFILE_CLICK_UPDATES_CONFIG: expected cfg.Profile to be 'active', got %q", gotProfile)
 	}
-	if reloadCount != 1 {
-		t.Errorf("PROFILE_CLICK_CALLS_RELOAD: expected onReload called 1 time after profile change, got %d", reloadCount)
+	if reloadCount.Load() != 1 {
+		t.Errorf("PROFILE_CLICK_CALLS_RELOAD: expected onReload called 1 time after profile change, got %d", reloadCount.Load())
 	}
 }
 
