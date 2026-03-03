@@ -3,7 +3,7 @@ module claude-gym
 go 1.25.4
 
 require (
-	fyne.io/systray v1.12.0 // indirect
+	fyne.io/systray v1.12.1-0.20260224174210-614d12c91a50 // indirect
 	git.sr.ht/~jackmordaunt/go-toast v1.1.2 // indirect
 	github.com/ebitengine/purego v0.7.1 // indirect
 	github.com/esiqveland/notify v0.13.3 // indirect
