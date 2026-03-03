@@ -79,18 +79,15 @@ type TrayManager struct {
 }
 
 // NewTrayManager creates a TrayManager backed by the real OS systray.
-// Use this in main; use newTrayManager with a fake backend in tests.
-func NewTrayManager(cfg *HealthConfig, onReload func(), onQuit func()) *TrayManager {
-	return newTrayManager(cfg, onReload, onQuit, realTrayBackend{})
+// Use this in main; callbacks and config are set by Init().
+func NewTrayManager() *TrayManager {
+	return newTrayManager(realTrayBackend{})
 }
 
 // newTrayManager creates a TrayManager with the given backend (injectable for tests).
-func newTrayManager(cfg *HealthConfig, onReload func(), onQuit func(), backend trayBackend) *TrayManager {
+func newTrayManager(backend trayBackend) *TrayManager {
 	return &TrayManager{
-		cfg:        cfg,
-		onReloadFn: onReload,
-		onQuitFn:   onQuit,
-		backend:    backend,
+		backend: backend,
 	}
 }
 

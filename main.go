@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
@@ -207,6 +208,7 @@ func main() {
 	var picker *ExercisePicker
 	var notifier *Notifier
 	var trayManager *TrayManager
+	var quitRequested atomic.Bool
 
 	if isLiveMode {
 		var cfgErr error
@@ -231,10 +233,10 @@ func main() {
 
 		onQuit := func() {
 			slog.Info("tray: quit requested")
-			rl.CloseWindow()
+			quitRequested.Store(true)
 		}
 
-		trayManager = NewTrayManager(cfg, onReload, onQuit)
+		trayManager = NewTrayManager()
 		start, end := trayManager.Init(cfg, onReload, onQuit)
 		start()
 		defer end()
@@ -255,7 +257,14 @@ func main() {
 	// prevMode tracks the previous frame's menu mode to detect transitions.
 	prevMode := menuState.Mode
 
+	// lastTooltipUpdate throttles tooltip refreshes to once every 5 seconds.
+	var lastTooltipUpdate time.Time
+
 	for !rl.WindowShouldClose() {
+		// Check for quit requested from tray goroutine (Fix 1: safe cross-goroutine quit).
+		if quitRequested.Load() {
+			break
+		}
 		dt := rl.GetFrameTime()
 
 		// Drain all pending events this frame. Producers (JSONL replay, file
@@ -290,19 +299,21 @@ func main() {
 				picker.ResetDaily()
 			}
 
-			// Evaluate break scheduler (pure function — no side effects).
-			decision := EvaluateBreak(tracker.Snapshot(), *cfg, time.Now())
+			// Evaluate break scheduler only when idle — don't interrupt an open menu.
+			if menuState.Mode == ModeIdle {
+				decision := EvaluateBreak(tracker.Snapshot(), *cfg, time.Now())
 
-			if decision.Type != BreakNone {
-				slog.Info("break triggered", "type", decision.Type, "reason", decision.Reason)
-				tracker.StartBreak()
-				exercise := picker.Pick(decision.Type, cfg.Profile)
-				if notifyErr := notifier.AlertBreak("Claude Gym", exercise.Name); notifyErr != nil {
-					slog.Warn("notifier: alert failed", "error", notifyErr)
+				if decision.Type != BreakNone {
+					slog.Info("break triggered", "type", decision.Type, "reason", decision.Reason)
+					tracker.StartBreak()
+					exercise := picker.Pick(decision.Type, cfg.Profile)
+					if notifyErr := notifier.AlertBreak("Claude Gym", exercise.BubbleText()); notifyErr != nil {
+						slog.Warn("notifier: alert failed", "error", notifyErr)
+					}
+					rl.ClearWindowState(rl.FlagWindowHidden)
+					rl.ClearWindowState(rl.FlagWindowUnfocused)
+					menuState.TriggerBreak(decision.Type, exercise, animations)
 				}
-				rl.ClearWindowState(rl.FlagWindowHidden)
-				rl.ClearWindowState(rl.FlagWindowUnfocused)
-				menuState.TriggerBreak(decision.Type, exercise, animations)
 			}
 
 			// Detect mode transitions.
@@ -319,8 +330,11 @@ func main() {
 				slog.Info("break dismissed")
 			}
 
-			// Update tray tooltip each frame.
-			trayManager.UpdateTooltip(tracker.Snapshot(), nil)
+			// Update tray tooltip at most once every 5 seconds to avoid OS overhead.
+			if time.Since(lastTooltipUpdate) > 5*time.Second {
+				trayManager.UpdateTooltip(tracker.Snapshot(), nil)
+				lastTooltipUpdate = time.Now()
+			}
 		}
 
 		// Handle input — menu takes priority

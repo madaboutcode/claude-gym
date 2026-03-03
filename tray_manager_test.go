@@ -106,7 +106,7 @@ func (f *fakeTrayBackend) simulateReady() {
 func TestTrayManager_Init(t *testing.T) {
 	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
-	tm := newTrayManager(cfg, nil, nil, backend)
+	tm := newTrayManager(backend)
 
 	start, end := tm.Init(cfg, nil, nil)
 
@@ -128,7 +128,7 @@ func TestTrayManager_ReloadCallback(t *testing.T) {
 	var reloadCount atomic.Int32
 	onReload := func() { reloadCount.Add(1) }
 
-	tm := newTrayManager(cfg, onReload, nil, backend)
+	tm := newTrayManager(backend)
 	_, _ = tm.Init(cfg, onReload, nil)
 
 	// Trigger the onReady callback — this populates mReload and starts listenMenuClicks.
@@ -166,7 +166,7 @@ func TestTrayManager_QuitCallback(t *testing.T) {
 	var quitCount atomic.Int32
 	onQuit := func() { quitCount.Add(1) }
 
-	tm := newTrayManager(cfg, nil, onQuit, backend)
+	tm := newTrayManager(backend)
 	_, _ = tm.Init(cfg, nil, onQuit)
 
 	backend.simulateReady()
@@ -194,7 +194,7 @@ func TestTrayManager_QuitCallback(t *testing.T) {
 func TestTrayManager_ProfileCheckmarks(t *testing.T) {
 	cfg := &HealthConfig{Profile: "moderate"}
 	backend := newFakeTrayBackend()
-	tm := newTrayManager(cfg, nil, nil, backend)
+	tm := newTrayManager(backend)
 	_, _ = tm.Init(cfg, nil, nil)
 
 	backend.simulateReady()
@@ -237,7 +237,7 @@ func TestTrayManager_ProfileClick_UpdatesConfigAndCallsReload(t *testing.T) {
 		profileAfterReload <- cfg.Profile
 	}
 
-	tm := newTrayManager(cfg, onReload, nil, backend)
+	tm := newTrayManager(backend)
 	_, _ = tm.Init(cfg, onReload, nil)
 
 	backend.simulateReady()
@@ -269,7 +269,8 @@ func TestTrayManager_ProfileClick_UpdatesConfigAndCallsReload(t *testing.T) {
 func TestTrayManager_UpdateTooltip_BusyState(t *testing.T) {
 	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
-	tm := newTrayManager(cfg, nil, nil, backend)
+	tm := newTrayManager(backend)
+	tm.cfg = cfg
 
 	snapshot := ActivitySnapshot{
 		AllSessionsBusy: true,
@@ -291,9 +292,8 @@ func TestTrayManager_UpdateTooltip_BusyState(t *testing.T) {
 
 // TestTrayManager_UpdateTooltip_IdleState verifies tooltip text when user is at desk but sessions are idle.
 func TestTrayManager_UpdateTooltip_IdleState(t *testing.T) {
-	cfg := &HealthConfig{Profile: "gentle"}
 	backend := newFakeTrayBackend()
-	tm := newTrayManager(cfg, nil, nil, backend)
+	tm := newTrayManager(backend)
 
 	snapshot := ActivitySnapshot{
 		AllSessionsBusy: false,
