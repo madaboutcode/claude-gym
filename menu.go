@@ -38,6 +38,9 @@ type MenuState struct {
 	Exercises       []ExerciseConfig
 	CurrentRound    []CompletedExercise // exercises done in current round
 
+	// Break type tracking
+	LastBreakType BreakType // type of the most recently triggered break
+
 	// Prompt cooldown: avoid nagging after dismiss
 	elapsedTime     float32 // internal clock, updated each frame
 	LastDismissTime float32 // elapsedTime when last dismissed
@@ -73,6 +76,37 @@ func NewMenuState(exercises []ExerciseConfig) *MenuState {
 		ExerciseDuration: 45.0,
 		IsFirstExercise:  true,
 	}
+}
+
+// TriggerBreak sets up the break type, stores the given exercise as the current exercise,
+// snapshots the duration from exercise.DurationSeconds, and enters ModePrompting.
+// The break scheduler owns triggering — this is the scheduler's entry point into menu state.
+func (m *MenuState) TriggerBreak(breakType BreakType, exercise ExerciseConfig, anim *AnimationSystem) {
+	m.LastBreakType = breakType
+
+	// Store the scheduler-chosen exercise directly (find or append it)
+	found := false
+	for i, ex := range m.Exercises {
+		if ex.Name == exercise.Name {
+			m.CurrentExercise = i
+			found = true
+			break
+		}
+	}
+	if !found {
+		// Append the exercise and use that index
+		m.Exercises = append(m.Exercises, exercise)
+		m.CurrentExercise = len(m.Exercises) - 1
+	}
+
+	// Snapshot duration from the exercise (not global default)
+	if exercise.DurationSeconds > 0 {
+		m.ExerciseDuration = float32(exercise.DurationSeconds)
+	}
+
+	m.Mode = ModePrompting
+	anim.SetLoopMode(true)
+	anim.SetAnimation(AnimWave)
 }
 
 // Update advances the internal timer and auto-advances exercises
@@ -137,10 +171,30 @@ func (m *MenuState) handleIdleInput(anim *AnimationSystem) bool {
 	return false
 }
 
-func (m *MenuState) handlePromptingInput(anim *AnimationSystem) bool {
-	if rl.IsKeyPressed(rl.KeyY) || rl.IsKeyPressed(rl.KeyEnter) {
+// startExerciseFromMenu handles the manual Tab→Menu→Start flow.
+// Sets LastBreakType=BreakFull since the user explicitly requested a break.
+func (m *MenuState) startExerciseFromMenu(anim *AnimationSystem) {
+	m.LastBreakType = BreakFull
+	m.advanceExercise()
+	m.startPumpUp(anim)
+}
+
+// AcceptPrompt processes the user accepting the exercise prompt.
+// For BreakStandUp, skips pump-up and goes directly to exercise.
+// For all other break types, runs the pump-up animation first.
+func (m *MenuState) AcceptPrompt(anim *AnimationSystem) {
+	if m.LastBreakType == BreakStandUp {
+		// Stand-up breaks skip pump-up and go directly to exercise
+		m.startExercise(anim)
+	} else {
 		m.advanceExercise()
 		m.startPumpUp(anim)
+	}
+}
+
+func (m *MenuState) handlePromptingInput(anim *AnimationSystem) bool {
+	if rl.IsKeyPressed(rl.KeyY) || rl.IsKeyPressed(rl.KeyEnter) {
+		m.AcceptPrompt(anim)
 		return true
 	}
 	if rl.IsKeyPressed(rl.KeyN) || rl.IsKeyPressed(rl.KeyEscape) {
@@ -201,26 +255,8 @@ func (m *MenuState) HandleEvent(event Event, anim *AnimationSystem) {
 		}
 	}
 
-	// Only EventAllSessionsBusy triggers exercise prompts
-	shouldTrigger := event.Type == EventAllSessionsBusy
-
-	if !shouldTrigger {
-		return
-	}
-
-	// Only prompt if currently idle
-	if m.Mode != ModeIdle {
-		return
-	}
-
-	// Respect cooldown
-	if m.LastDismissTime > 0 && (m.elapsedTime-m.LastDismissTime) < m.CooldownSeconds {
-		return
-	}
-
-	m.Mode = ModePrompting
-	anim.SetLoopMode(true)
-	anim.SetAnimation(AnimWave)
+	// EventAllSessionsBusy no longer triggers exercise prompts here.
+	// The break scheduler owns break triggering via TriggerBreak().
 }
 
 func (m *MenuState) handleMenuInput(anim *AnimationSystem) bool {
@@ -245,8 +281,7 @@ func (m *MenuState) handleMenuInput(anim *AnimationSystem) bool {
 	if rl.IsKeyPressed(rl.KeyEnter) || rl.IsKeyPressed(rl.KeySpace) {
 		switch m.SelectedOption {
 		case MenuStartExercise:
-			m.advanceExercise()
-			m.startPumpUp(anim)
+			m.startExerciseFromMenu(anim)
 		case MenuSummary:
 			m.Mode = ModeExerciseLog
 			m.LogTab = 0
