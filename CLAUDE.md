@@ -40,13 +40,33 @@ Three components form a unidirectional pipeline: **DirWatcher** → **SessionMan
 
 **watcher.go** - Contains `SessionParseState` (JSONL parsing logic, event classification) and `ReplayWatcher` (replay-only, used by `cgym replay`). Live watching uses SessionManager instead.
 
+### Health Companion Layer
+
+Smart break scheduling that replaces the simple "all sessions busy" trigger with activity-aware decisions.
+
+**health_config.go** - HealthConfig struct at `os.UserConfigDir()/claude-gym/config.json`. Profile (gentle/moderate/active), break intervals, cooldown, notification toggles. Separate from display `config.json`.
+
+**activity_tracker.go** - Composes IdleDetector + StatusSynthesizer into sitting/working/busy duration tracking. Produces `ActivitySnapshot` each frame. Detects midnight rollover for daily resets.
+
+**break_scheduler.go** - Pure function `EvaluateBreak(snapshot, cfg, now) → BreakDecision`. No state. Priority: StandUp > Full > Microbreak. Respects cooldown after dismiss (StandUp overrides cooldown).
+
+**exercise_picker.go** - Category-aware progressive selection. Filters by break type (microbreak, stand-up, full), intensity (profile-gated), avoids repeats. Fallback to hardcoded exercise on empty list.
+
+**break_types.go** - BreakType enum (None/Microbreak/Full/StandUp), BreakDecision, ActivitySnapshot. Pure value types used by tracker, scheduler, and picker.
+
+**idle_detector.go** - IdleDetector interface + stub. Platform impl uses `lextoumbourou/idle` library. Stub returns (0, false). ActivityTracker works with either.
+
+**notifier.go** - System notifications via `beeep`. AlertBreak (notification + sound) and NotifyBreak. Config-gated: no-op when disabled. Sound-disabled downgrades Alert to Notify.
+
+**tray_manager.go** - Menubar tray icon via `fyne.io/systray`. Profile submenu with checkmarks, Reload Config, Quit. UpdateTooltip shows session/exercise state. Uses `RunWithExternalLoop` for Raylib coexistence.
+
 ### Game Loop & UI
 
-**main.go** - Entry point with CLI parsing (`replay`, `studio` subcommands, or default all-session mode). Contains the game loop with drain-all-events pattern, status polling, and deferred `SessionManager.Start()`.
+**main.go** - Entry point with CLI parsing (`replay`, `studio` subcommands, or default all-session mode). Contains the game loop with drain-all-events pattern, status polling, and deferred `SessionManager.Start()`. In live mode: window starts hidden, health companion components wired (ActivityTracker → BreakScheduler → ExercisePicker → TriggerBreak), mode transitions show/hide window. Replay mode: no tray, no scheduling, window visible immediately.
 
-**menu.go** - State machine for exercise flow: Idle → Menu → Prompting → PumpUp → Exercising → StopConfirm → Summary. Triggers on `EventAllSessionsBusy` (all sessions busy = user is free). Exercise mode is fully isolated — no external events can interrupt it.
+**menu.go** - State machine for exercise flow: Idle → Menu → Prompting → PumpUp → Exercising → StopConfirm → Summary. `TriggerBreak(breakType, exercise)` is the scheduler's entry point. Stand-up breaks skip pump-up. Manual Tab→Menu→Start still works (sets LastBreakType=BreakFull). Exercise mode is fully isolated — no external events can interrupt it.
 
-**exercises.go** - Exercise config loader. Reads `exercises.json` for exercise definitions (name, animation row, reps, bubble text).
+**exercises.go** - Exercise config loader. Reads `exercises.json` for exercise definitions (name, animation row, reps, bubble text, category, intensity, duration, microbreak flag).
 
 **animations.go** - Animation state machine managing animation types: Idle, CoffeeSip, Wave, PumpUp, ChairDips, ArmCircles. Each has frame timing, loop mode, and optional completion callbacks.
 
@@ -79,9 +99,11 @@ Three components form a unidirectional pipeline: **DirWatcher** → **SessionMan
 1. DirWatcher detects `*.jsonl` write via fsnotify → sends file path to SessionManager
 2. SessionManager dispatches to SessionTracker → reads new lines, parses events, updates session state
 3. StatusSynthesizer absorbs all events for activity snapshot; only 8 actionable event types forwarded through channel
-4. Aggregate trigger: if ALL non-dormant sessions are ClaudeWorking (edge-triggered), emit `EventAllSessionsBusy`
-5. Game loop drains channel, `MenuState.HandleEvent()` triggers exercise prompt on `EventAllSessionsBusy`
-6. User accepts → PumpUp animation → Exercise loop (Tab to advance, Esc → Enter to stop)
+4. Game loop drains channel events, updates ActivityTracker each frame
+5. BreakScheduler evaluates ActivitySnapshot (only when ModeIdle): sitting/working duration → break decision
+6. On break decision: StartBreak → Pick exercise → AlertBreak notification → ShowWindow → TriggerBreak
+7. User accepts → PumpUp animation (or straight to exercise for stand-up) → Exercise loop
+8. Exercise complete → RecordBreak → HideWindow. Dismissed → RecordDismiss → HideWindow + cooldown
 
 ## Key Constants
 
@@ -128,6 +150,11 @@ go test ./... -run TestX  # Run specific test
 - The office biome sets `ClaudeOffsetX = 20` to shift the character right so dual monitors are visible
 - Exercise mode is completely isolated — no watcher events can interrupt it, only Esc → Enter stops it
 - `config.json` holds display settings (scale, fullscreen, debug)
+- Health config lives at `os.UserConfigDir()/claude-gym/config.json` — separate from display config
+- In live mode, window starts hidden (tray-only). ShowWindow on break trigger, HideWindow after exercise/dismiss
+- Replay mode: no tray, no scheduling, window visible immediately
+- `BreakScheduler` only evaluates when `MenuState.Mode == ModeIdle` — can't interrupt manual menu
+- `onQuit` from tray uses `atomic.Bool` — never call Raylib/GLFW from non-main thread
 
 ---
 
@@ -137,23 +164,28 @@ go test ./... -run TestX  # Run specific test
 
 ### What This Project Does
 
-Claude Gym watches ALL Claude Code JSONL conversation logs across every project simultaneously. When every active session has Claude working (the user is genuinely free), it prompts desk exercises. A pixel-art developer character lives in a home office biome and animates through exercise sequences. Distributed as an npm package that downloads pre-built Go binaries.
+Claude Gym watches ALL Claude Code JSONL conversation logs across every project simultaneously. It tracks how long you've been sitting and working, and when every active session has Claude working (you're genuinely free), it prompts smart break exercises — microbreaks, full exercises, or stand-up breaks based on your activity. A pixel-art developer character lives in a home office biome and animates through exercise sequences. Lives in the menubar tray, window appears only when it's exercise time. Distributed as an npm package that downloads pre-built Go binaries.
 
 ### System Mental Model
 
-A unidirectional pipeline: **DirWatcher** (fsnotify on `~/.claude/projects/`) → **SessionManager** (per-session trackers + aggregate trigger) → **Game Loop** (drain events, poll status, render). The SessionManager runs a single goroutine that owns all session state. Only 8 actionable event types reach the game loop channel; noisy events are absorbed by **StatusSynthesizer** which the game loop polls each frame for activity snapshots. Exercise prompts trigger on `EventAllSessionsBusy` — an edge-triggered signal meaning all non-dormant sessions have Claude working.
+Two layers: **Watcher Pipeline** and **Health Companion**.
+
+**Watcher Pipeline:** DirWatcher (fsnotify on `~/.claude/projects/`) → SessionManager (per-session trackers + aggregate trigger) → StatusSynthesizer (thread-safe activity snapshot). Single goroutine owns all session state.
+
+**Health Companion:** ActivityTracker (polls StatusSynthesizer + IdleDetector → sitting/working/busy durations) → BreakScheduler (pure function: snapshot + config → break decision) → ExercisePicker (category/intensity/profile-aware selection) → MenuState.TriggerBreak (show window, prompt exercise). Tray icon lives in menubar; window hidden until break time, hidden again after exercise or dismiss.
 
 ### Module Map
 
 | Folder | What it owns | CLAUDE.md |
 |--------|-------------|-----------|
-| `*.go` (root) | Main game loop, all runtime subsystems | Root |
+| `*.go` (root) | Main game loop, watcher pipeline, health companion, renderer | Root |
 | `assets/developer/` | Spritesheet PNG used at runtime | No |
 | `cmd/devsprite/` | Python pipeline that generates the spritesheet | Yes |
+| `cmd/tray_poc/` | Systray + Raylib coexistence proof-of-concept | No |
 | `cmd/readme_art/` | Python script generating README hero art | No |
 | `scripts/` | npm postinstall — downloads release binary | No |
 | `bin/` | Pre-built binaries bundled in npm package | No |
-| `tasks/` | Sprint artifacts for multi-session watcher feature | No |
+| `tasks/` | Sprint artifacts (objectives, decisions, progress, QA plans) | No |
 | `tools/design-viewer/` | Standalone HTML design doc viewer tool | Yes |
 
 ### Directory Structure
@@ -161,11 +193,13 @@ A unidirectional pipeline: **DirWatcher** (fsnotify on `~/.claude/projects/`) �
 ```
 claude-gym/
 ├── *.go               # All runtime Go code (single package main)
-├── exercises.json     # Exercise definitions loaded at startup
+├── exercises.json     # Exercise definitions (categories, intensity, microbreaks)
 ├── config.json        # Display settings (scale, fullscreen, debug)
+├── DESIGN.md          # Component contracts and architecture design
 ├── assets/            # Pixel-art spritesheet (generated, not edited by hand)
 ├── cmd/
 │   ├── devsprite/     # Sprite generation pipeline (Python)
+│   ├── tray_poc/      # Systray+Raylib coexistence PoC
 │   └── readme_art/    # README hero image generation (Python)
 ├── scripts/           # npm postinstall script
 ├── bin/               # Bundled binaries for npm distribution
