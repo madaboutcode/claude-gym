@@ -71,6 +71,18 @@ func (f *fakeTrayBackend) RunWithExternalLoop(onReady, onExit func()) (start, en
 	return start, end
 }
 
+func (f *fakeTrayBackend) SetTemplateIcon(iconBytes []byte) {
+	// no-op in tests — icon is a display concern
+}
+
+func (f *fakeTrayBackend) SetRemovalAllowed(allowed bool) {
+	// no-op in tests — macOS-specific display concern
+}
+
+func (f *fakeTrayBackend) SetTitle(title string) {
+	// no-op in tests — title is a display concern
+}
+
 func (f *fakeTrayBackend) SetTooltip(tooltip string) {
 	f.tooltips = append(f.tooltips, tooltip)
 }
@@ -113,7 +125,7 @@ func TestTrayManager_ReloadCallback(t *testing.T) {
 	onReload := func() { reloadCount.Add(1) }
 
 	tm := newTrayManager(backend)
-	_, _ = tm.Init(cfg, onReload, nil)
+	_, _ = tm.Init(cfg, onReload, nil, nil)
 
 	// Trigger the onReady callback — this populates mReload and starts listenMenuClicks.
 	backend.simulateReady()
@@ -122,12 +134,12 @@ func TestTrayManager_ReloadCallback(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	// Simulate user clicking "Reload Config".
-	// mReload is the 2nd top-level item (index 1): [0]=Profile, [1]=Reload Config, [2]=Quit
+	// [0]=Show Window, [1]=Profile, [2]=Reload Config, [3]=Quit
 	// (separators don't create items in our fake)
-	if len(backend.topLevelItems) < 2 {
-		t.Fatalf("RELOAD_CALLBACK: expected at least 2 top-level menu items, got %d", len(backend.topLevelItems))
+	if len(backend.topLevelItems) < 3 {
+		t.Fatalf("RELOAD_CALLBACK: expected at least 3 top-level menu items, got %d", len(backend.topLevelItems))
 	}
-	reloadItem := backend.topLevelItems[1]
+	reloadItem := backend.topLevelItems[2]
 	reloadItem.click()
 
 	// Wait for the goroutine to process the click.
@@ -151,16 +163,16 @@ func TestTrayManager_QuitCallback(t *testing.T) {
 	onQuit := func() { quitCount.Add(1) }
 
 	tm := newTrayManager(backend)
-	_, _ = tm.Init(cfg, nil, onQuit)
+	_, _ = tm.Init(cfg, nil, onQuit, nil)
 
 	backend.simulateReady()
 	time.Sleep(10 * time.Millisecond)
 
-	// Quit is the 3rd top-level item (index 2): [0]=Profile, [1]=Reload Config, [2]=Quit
-	if len(backend.topLevelItems) < 3 {
-		t.Fatalf("QUIT_CALLBACK: expected at least 3 top-level menu items, got %d", len(backend.topLevelItems))
+	// [0]=Show Window, [1]=Profile, [2]=Reload Config, [3]=Quit
+	if len(backend.topLevelItems) < 4 {
+		t.Fatalf("QUIT_CALLBACK: expected at least 4 top-level menu items, got %d", len(backend.topLevelItems))
 	}
-	quitItem := backend.topLevelItems[2]
+	quitItem := backend.topLevelItems[3]
 	quitItem.click()
 
 	deadline := time.Now().Add(200 * time.Millisecond)
@@ -179,13 +191,13 @@ func TestTrayManager_ProfileCheckmarks(t *testing.T) {
 	cfg := &HealthConfig{Profile: "moderate"}
 	backend := newFakeTrayBackend()
 	tm := newTrayManager(backend)
-	_, _ = tm.Init(cfg, nil, nil)
+	_, _ = tm.Init(cfg, nil, nil, nil)
 
 	backend.simulateReady()
 	time.Sleep(10 * time.Millisecond)
 
-	// Profile item is index 0; it has 3 sub-items: Gentle, Moderate, Active
-	profileItem := backend.topLevelItems[0]
+	// [0]=Show Window, [1]=Profile; Profile has 3 sub-items: Gentle, Moderate, Active
+	profileItem := backend.topLevelItems[1]
 	if len(profileItem.subItems) < 3 {
 		t.Fatalf("PROFILE_CHECKMARKS: expected 3 profile sub-items, got %d", len(profileItem.subItems))
 	}
@@ -222,13 +234,14 @@ func TestTrayManager_ProfileClick_UpdatesConfigAndCallsReload(t *testing.T) {
 	}
 
 	tm := newTrayManager(backend)
-	_, _ = tm.Init(cfg, onReload, nil)
+	_, _ = tm.Init(cfg, onReload, nil, nil)
 
 	backend.simulateReady()
 	time.Sleep(10 * time.Millisecond)
 
 	// Click "Active" profile sub-item (index 2 under profile item)
-	profileItem := backend.topLevelItems[0]
+	// [0]=Show Window, [1]=Profile
+	profileItem := backend.topLevelItems[1]
 	activeSubItem := profileItem.subItems[2]
 	activeSubItem.click()
 
@@ -344,13 +357,14 @@ func TestTrayManager_ProfileClick_PersistsThroughReload(t *testing.T) {
 	}
 
 	tm := newTrayManager(backend)
-	_, _ = tm.Init(cfg, onReload, nil)
+	_, _ = tm.Init(cfg, onReload, nil, nil)
 
 	backend.simulateReady()
 	time.Sleep(10 * time.Millisecond)
 
 	// Click "Active" profile sub-item (index 2 under the Profile top-level item).
-	profileItem := backend.topLevelItems[0]
+	// [0]=Show Window, [1]=Profile
+	profileItem := backend.topLevelItems[1]
 	if len(profileItem.subItems) < 3 {
 		t.Fatalf("expected 3 profile sub-items, got %d", len(profileItem.subItems))
 	}
