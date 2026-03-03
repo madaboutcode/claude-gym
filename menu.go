@@ -65,6 +65,11 @@ type MenuState struct {
 	// Cat alert notification (during exercise modes only)
 	CatAlert     bool   // true when cat is jumping
 	CatAlertText string // banner text above cat
+
+	// WasAutoDismissed is set by HandleEvent when a Claude event auto-dismisses
+	// the prompt (e.g. EventAskUser). The main loop checks this to distinguish
+	// auto-dismiss (no cooldown penalty) from manual N/Esc dismiss (cooldown applies).
+	WasAutoDismissed bool
 }
 
 // NewMenuState creates a new menu state with loaded exercises
@@ -244,12 +249,14 @@ func (m *MenuState) HandleEvent(event Event, anim *AnimationSystem) {
 		}
 	}
 
-	// Auto-dismiss prompt if user's attention is needed in Claude Code
-	// (no cooldown — only explicit N/Esc dismiss starts cooldown)
+	// Auto-dismiss prompt if user's attention is needed in Claude Code.
+	// Set WasAutoDismissed=true so main.go can skip the cooldown penalty —
+	// the user didn't dismiss, Claude just stopped being busy.
 	if m.Mode == ModePrompting {
 		switch event.Type {
 		case EventSuccess, EventError, EventAskUser, EventPlanApproved, EventQuest:
 			m.Mode = ModeIdle
+			m.WasAutoDismissed = true
 			anim.StartIdleSequence()
 			return
 		}

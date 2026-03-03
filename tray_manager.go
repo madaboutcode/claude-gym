@@ -187,6 +187,9 @@ func (t *TrayManager) setProfile(profile string) {
 	}
 	slog.Info("tray: profile selected", "profile", profile)
 	t.cfg.Profile = profile
+	if err := t.cfg.Save(); err != nil {
+		slog.Warn("tray: failed to save profile to disk", "profile", profile, "error", err)
+	}
 	t.syncProfileCheckmarks()
 	if t.onReloadFn != nil {
 		t.onReloadFn()

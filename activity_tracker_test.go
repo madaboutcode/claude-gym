@@ -158,6 +158,71 @@ func TestActivityTracker_BreakInProgress(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────
+// TestActivityTracker_CancelBreak_NoCooldown
+//
+// GUARANTEE: CancelBreak() clears BreakInProgress but does NOT set
+// lastDismissTime — so no dismiss cooldown is started.
+// Proof: Call StartBreak(). Record LastDismissTime before CancelBreak().
+// Call CancelBreak(). Assert BreakInProgress=false and LastDismissTime
+// is unchanged (still zero), confirming no cooldown was applied.
+// ─────────────────────────────────────────────────────────
+func TestActivityTracker_CancelBreak_NoCooldown(t *testing.T) {
+	idle := &testIdleDetector{dur: 0, available: false}
+	synth := newTestSynthesizer(0, 0)
+	tracker := NewActivityTracker(idle, synth)
+
+	tracker.StartBreak()
+
+	snapBefore := tracker.Snapshot()
+	if !snapBefore.BreakInProgress {
+		t.Fatal("expected BreakInProgress=true after StartBreak()")
+	}
+	dismissTimeBefore := snapBefore.LastDismissTime
+
+	tracker.CancelBreak()
+
+	snapAfter := tracker.Snapshot()
+	if snapAfter.BreakInProgress {
+		t.Error("expected BreakInProgress=false after CancelBreak()")
+	}
+	if snapAfter.LastDismissTime != dismissTimeBefore {
+		t.Errorf("expected LastDismissTime unchanged after CancelBreak(), was %v, got %v",
+			dismissTimeBefore, snapAfter.LastDismissTime)
+	}
+}
+
+// ─────────────────────────────────────────────────────────
+// TestActivityTracker_RecordDismiss_SetsCooldown
+//
+// GUARANTEE: RecordDismiss() sets LastDismissTime to a recent non-zero value,
+// unlike CancelBreak() which leaves it untouched. This is the regression test
+// confirming the two code paths differ.
+// ─────────────────────────────────────────────────────────
+func TestActivityTracker_RecordDismiss_SetsCooldown(t *testing.T) {
+	idle := &testIdleDetector{dur: 0, available: false}
+	synth := newTestSynthesizer(0, 0)
+	tracker := NewActivityTracker(idle, synth)
+
+	tracker.StartBreak()
+
+	before := time.Now()
+	tracker.RecordDismiss()
+	after := time.Now()
+
+	snap := tracker.Snapshot()
+	if snap.BreakInProgress {
+		t.Error("expected BreakInProgress=false after RecordDismiss()")
+	}
+	if snap.LastDismissTime.IsZero() {
+		t.Error("expected LastDismissTime to be set after RecordDismiss(), got zero")
+	}
+	if snap.LastDismissTime.Before(before) || snap.LastDismissTime.After(after) {
+		t.Errorf("LastDismissTime %v not within expected range [%v, %v]",
+			snap.LastDismissTime, before, after)
+	}
+}
+
+// ─────────────────────────────────────────────────────────
 // TestActivityTracker_MidnightRollover
 //
 // GUARANTEE: DayChanged() returns true exactly once after the day number changes,

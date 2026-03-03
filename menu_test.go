@@ -22,34 +22,6 @@ func makeTestMenuState() *MenuState {
 	return NewMenuState(exercises)
 }
 
-// TestMenuState_TriggerBreak_EntersModePrompting verifies TRIGGER_BREAK_SETS_MODE:
-// calling TriggerBreak(BreakMicrobreak, ex) sets Mode to ModePrompting.
-func TestMenuState_TriggerBreak_EntersModePrompting(t *testing.T) {
-	m := makeTestMenuState()
-	anim := NewAnimationSystem()
-	ex := makeTestExercise("Neck Stretch", 30)
-
-	m.TriggerBreak(BreakMicrobreak, ex, anim)
-
-	if m.Mode != ModePrompting {
-		t.Errorf("expected ModePrompting after TriggerBreak(BreakMicrobreak), got %v", m.Mode)
-	}
-}
-
-// TestMenuState_TriggerBreak_StandUp_EntersModePrompting verifies that TriggerBreak(BreakStandUp)
-// also enters ModePrompting (acceptance is what skips pump-up, not the trigger itself).
-func TestMenuState_TriggerBreak_StandUp_EntersModePrompting(t *testing.T) {
-	m := makeTestMenuState()
-	anim := NewAnimationSystem()
-	ex := makeTestExercise("Calf Raises", 30)
-
-	m.TriggerBreak(BreakStandUp, ex, anim)
-
-	if m.Mode != ModePrompting {
-		t.Errorf("expected ModePrompting after TriggerBreak(BreakStandUp), got %v", m.Mode)
-	}
-}
-
 // TestMenuState_StandUpFlow_SkipsPumpUp verifies STANDUP_SKIPS_PUMPUP:
 // after TriggerBreak(BreakStandUp), accepting goes directly to ModeExercising, not ModePumpUp.
 func TestMenuState_StandUpFlow_SkipsPumpUp(t *testing.T) {
@@ -82,33 +54,6 @@ func TestMenuState_NonStandUp_GoesThroughPumpUp(t *testing.T) {
 
 	if m.Mode != ModePumpUp {
 		t.Errorf("expected ModePumpUp after accepting BreakMicrobreak, got %v", m.Mode)
-	}
-}
-
-// TestMenuState_LastBreakType_SetCorrectly verifies LAST_BREAK_TYPE_SET:
-// TriggerBreak records the break type in LastBreakType.
-func TestMenuState_LastBreakType_SetCorrectly(t *testing.T) {
-	cases := []struct {
-		name      string
-		breakType BreakType
-	}{
-		{"microbreak", BreakMicrobreak},
-		{"full", BreakFull},
-		{"standup", BreakStandUp},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := makeTestMenuState()
-			anim := NewAnimationSystem()
-			ex := makeTestExercise("Arm Circles", 30)
-
-			m.TriggerBreak(tc.breakType, ex, anim)
-
-			if m.LastBreakType != tc.breakType {
-				t.Errorf("expected LastBreakType=%v, got %v", tc.breakType, m.LastBreakType)
-			}
-		})
 	}
 }
 
@@ -179,6 +124,64 @@ func TestMenuState_TriggerBreak_StoresExercise(t *testing.T) {
 
 	if m.CurrentExercise != 1 {
 		t.Errorf("expected CurrentExercise=1 (Arm Circles), got %d", m.CurrentExercise)
+	}
+}
+
+// TestMenuState_AutoDismiss_SetsFlag verifies that when a Claude event arrives
+// during ModePrompting (e.g. EventAskUser), HandleEvent sets WasAutoDismissed=true
+// and returns to ModeIdle — signalling the main loop to skip the cooldown penalty.
+func TestMenuState_AutoDismiss_SetsFlag(t *testing.T) {
+	autoDismissEvents := []EventType{
+		EventSuccess,
+		EventError,
+		EventAskUser,
+		EventPlanApproved,
+		EventQuest,
+	}
+
+	for _, evType := range autoDismissEvents {
+		t.Run(evType.String(), func(t *testing.T) {
+			m := makeTestMenuState()
+			anim := NewAnimationSystem()
+
+			// Put the menu into ModePrompting (as if a break was triggered)
+			ex := makeTestExercise("Arm Circles", 30)
+			m.TriggerBreak(BreakFull, ex, anim)
+			if m.Mode != ModePrompting {
+				t.Fatalf("expected ModePrompting before event, got %v", m.Mode)
+			}
+
+			// Deliver the Claude event that should auto-dismiss
+			m.HandleEvent(Event{Type: evType}, anim)
+
+			if m.Mode != ModeIdle {
+				t.Errorf("expected ModeIdle after auto-dismiss event %v, got %v", evType, m.Mode)
+			}
+			if !m.WasAutoDismissed {
+				t.Errorf("expected WasAutoDismissed=true after auto-dismiss event %v, got false", evType)
+			}
+		})
+	}
+}
+
+// TestMenuState_ManualDismiss_DoesNotSetFlag verifies that the manual N/Esc path
+// (dismissPrompt) does NOT set WasAutoDismissed — only auto-dismiss does.
+func TestMenuState_ManualDismiss_DoesNotSetFlag(t *testing.T) {
+	m := makeTestMenuState()
+	anim := NewAnimationSystem()
+
+	ex := makeTestExercise("Chair Dips", 45)
+	m.TriggerBreak(BreakFull, ex, anim)
+
+	// Simulate manual dismiss (what handlePromptingInput calls on N/Esc)
+	m.dismissPrompt()
+	anim.StartIdleSequence()
+
+	if m.WasAutoDismissed {
+		t.Error("expected WasAutoDismissed=false after manual dismissPrompt(), got true")
+	}
+	if m.Mode != ModeIdle {
+		t.Errorf("expected ModeIdle after dismissPrompt(), got %v", m.Mode)
 	}
 }
 

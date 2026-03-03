@@ -171,6 +171,37 @@ func TestHealthConfig_Reload(t *testing.T) {
 	}
 }
 
+// TestHealthConfig_Save verifies that Save() persists the in-memory config to disk so
+// that a subsequent Reload() picks up the saved values without reverting them.
+// This is the core contract for profile selection from the tray menu.
+func TestHealthConfig_Save(t *testing.T) {
+	dir := t.TempDir()
+	setConfigDir(t, dir)
+
+	// Load defaults — creates the config file on disk with profile "gentle".
+	cfg, err := LoadHealthConfig()
+	if err != nil {
+		t.Fatalf("initial load failed: %v", err)
+	}
+	if cfg.Profile != "gentle" {
+		t.Fatalf("initial profile: got %q, want %q", cfg.Profile, "gentle")
+	}
+
+	// Mutate in memory and save — simulates what setProfile() does.
+	cfg.Profile = "active"
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save() failed: %v", err)
+	}
+
+	// Reload from disk — must pick up "active", not revert to "gentle".
+	if err := cfg.Reload(); err != nil {
+		t.Fatalf("Reload() after Save() failed: %v", err)
+	}
+	if cfg.Profile != "active" {
+		t.Errorf("after Save()+Reload(), profile: got %q, want %q", cfg.Profile, "active")
+	}
+}
+
 // writeJSON marshals v as JSON and writes it to path.
 func writeJSON(t *testing.T, path string, v interface{}) {
 	t.Helper()

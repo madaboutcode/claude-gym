@@ -324,15 +324,24 @@ func main() {
 				rl.SetWindowState(rl.FlagWindowHidden)
 				slog.Info("break completed", "type", menuState.LastBreakType)
 			} else if prevMode == ModePrompting && currentMode == ModeIdle {
-				// Prompt dismissed: record dismiss and hide window.
-				tracker.RecordDismiss()
-				rl.SetWindowState(rl.FlagWindowHidden)
-				slog.Info("break dismissed")
+				if menuState.WasAutoDismissed {
+					// Auto-dismiss: Claude stopped being busy, not the user's choice.
+					// Clear break state without starting the dismiss cooldown.
+					menuState.WasAutoDismissed = false
+					tracker.CancelBreak()
+					rl.SetWindowState(rl.FlagWindowHidden)
+					slog.Info("break auto-dismissed (no cooldown)")
+				} else {
+					// Manual dismiss (N/Esc): record dismiss and apply cooldown.
+					tracker.RecordDismiss()
+					rl.SetWindowState(rl.FlagWindowHidden)
+					slog.Info("break dismissed")
+				}
 			}
 
 			// Update tray tooltip at most once every 5 seconds to avoid OS overhead.
 			if time.Since(lastTooltipUpdate) > 5*time.Second {
-				trayManager.UpdateTooltip(tracker.Snapshot(), nil)
+				trayManager.UpdateTooltip(tracker.Snapshot(), exerciseLog)
 				lastTooltipUpdate = time.Now()
 			}
 		}

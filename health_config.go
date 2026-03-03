@@ -118,6 +118,27 @@ func LoadHealthConfig() (*HealthConfig, error) {
 	return &cfg, nil
 }
 
+// Save writes the current config to disk at the same path LoadHealthConfig reads from.
+// It creates the config directory if it does not already exist.
+func (c *HealthConfig) Save() error {
+	path, err := configPath()
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(path)
+	if mkErr := os.MkdirAll(dir, 0755); mkErr != nil {
+		return mkErr
+	}
+
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(path, data, 0644)
+}
+
 // Reload re-reads the config file from disk and updates the receiver in place.
 func (c *HealthConfig) Reload() error {
 	reloaded, err := LoadHealthConfig()

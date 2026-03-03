@@ -148,8 +148,16 @@ func (a *ActivityTracker) RecordBreak(breakType BreakType) {
 }
 
 // RecordDismiss records when the user dismisses a break prompt.
+// It sets lastDismissTime which starts the cooldown period.
 func (a *ActivityTracker) RecordDismiss() {
 	a.lastDismissTime = time.Now()
+	a.breakInProgress = false
+}
+
+// CancelBreak clears the in-progress break state without setting lastDismissTime.
+// Use this for auto-dismisses (Claude stopped working), where no cooldown penalty
+// should be applied — the user never saw or interacted with the prompt.
+func (a *ActivityTracker) CancelBreak() {
 	a.breakInProgress = false
 }
 
