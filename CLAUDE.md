@@ -5,13 +5,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build Commands
 
 ```bash
-go build -o cgym .              # Build binary for current platform
-./cgym                          # Watch ALL Claude Code sessions across all projects
-./cgym -v                       # Watch with verbose debug logging
-./cgym replay <jsonl-file>      # Replay a single conversation JSONL file
+./build.sh                      # Build to bin/cgym-bin (matches npm wrapper)
+./build.sh release              # Cross-compile for release (current platform)
+bin/cgym                        # Run via npm wrapper
+./bin/cgym-bin                  # Run binary directly
+./bin/cgym-bin -v               # Watch with verbose debug logging
+./bin/cgym-bin replay <file>    # Replay a single conversation JSONL file
 
 # Studio mode - asset development with hot reload (not included in release)
-go build -tags debug -o cgym . && ./cgym studio
+go build -tags debug -o bin/cgym-bin . && ./bin/cgym-bin studio
 ```
 
 ## Build Requirements
